@@ -208,3 +208,281 @@ def test_build_tool_registry_optionally_registers_mcp_tools() -> None:
     )
     assert result.success is True
     assert result.output == {"tool_name": "github.create_repo", "args": {"name": "demo"}}
+
+
+def test_filesystem_tools_reject_path_traversal(tmp_path) -> None:
+    """Filesystem tools must reject .. traversal attempts."""
+    from ai_core.tools.registry import ToolExecutionContext
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    registry = build_tool_registry()
+
+    # Test read_file
+    result = registry.execute(
+        "read_file",
+        {"path": "../outside.txt"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "outside workspace" in str(result.error).lower()
+
+    # Test write_file
+    result = registry.execute(
+        "write_file",
+        {"path": "../../etc/passwd", "content": "malicious"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "outside workspace" in str(result.error).lower()
+
+    # Test create_folder
+    result = registry.execute(
+        "create_folder",
+        {"path": "../outside_folder"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "outside workspace" in str(result.error).lower()
+
+
+def test_filesystem_tools_reject_absolute_paths(tmp_path) -> None:
+    """Filesystem tools must reject absolute paths outside workspace."""
+    from ai_core.tools.registry import ToolExecutionContext
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    registry = build_tool_registry()
+
+    # Test read_file with absolute path
+    result = registry.execute(
+        "read_file",
+        {"path": "/etc/passwd"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "absolute path outside workspace" in str(result.error).lower()
+
+    # Test create_file with absolute path
+    result = registry.execute(
+        "create_file",
+        {"path": "/tmp/malicious.txt", "content": "bad"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "outside workspace" in str(result.error).lower()
+
+
+def test_filesystem_tools_accept_relative_paths_within_workspace(tmp_path, monkeypatch) -> None:
+    """Filesystem tools should accept safe relative paths."""
+    from ai_core.tools.registry import ToolExecutionContext
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    called: dict[str, str] = {}
+
+    def fake_read_file(path: str) -> str:
+        called["path"] = path
+        return "content"
+
+    monkeypatch.setattr("ai_core.tools.register_tools.read_file", fake_read_file)
+
+    registry = build_tool_registry()
+    result = registry.execute(
+        "read_file",
+        {"path": "safe/file.txt"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+
+    assert result.success is True
+    assert called["path"] == str((workspace / "safe/file.txt").resolve())
+
+
+def test_shell_tool_validates_cwd_within_workspace(tmp_path, monkeypatch) -> None:
+    """Shell tool must reject cwd outside workspace."""
+    from ai_core.tools.registry import ToolExecutionContext
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    def fake_run_shell_command(command: list[str], cwd: str | None = None) -> str:
+        return "ok"
+
+    monkeypatch.setattr("ai_core.tools.register_tools.run_shell_command", fake_run_shell_command)
+
+    registry = build_tool_registry()
+
+    # Test with path traversal in cwd
+    result = registry.execute(
+        "run_shell_command",
+        {"command": ["ls"], "cwd": "../outside"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "outside workspace" in str(result.error).lower()
+
+
+def test_git_clone_rejects_destination_outside_workspace(tmp_path, monkeypatch) -> None:
+    """Git clone must reject destination paths outside workspace."""
+    from ai_core.tools.registry import ToolExecutionContext
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    def fake_clone_repo(repo_url: str, destination: str | None = None) -> str:
+        return f"cloned to {destination}"
+
+    monkeypatch.setattr("ai_core.tools.register_tools.clone_repo", fake_clone_repo)
+
+    registry = build_tool_registry()
+
+    # Test with path traversal
+    result = registry.execute(
+        "clone_repo",
+        {"repo_url": "https://github.com/test/repo.git", "destination": "../outside"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "outside workspace" in str(result.error).lower()
+
+    # Test with absolute path outside workspace
+    result = registry.execute(
+        "clone_repo",
+        {"repo_url": "https://github.com/test/repo.git", "destination": "/tmp/malicious"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "outside workspace" in str(result.error).lower()
+
+
+def test_git_clone_accepts_destination_inside_workspace(tmp_path, monkeypatch) -> None:
+    """Git clone should accept destination paths inside workspace."""
+    from ai_core.tools.registry import ToolExecutionContext
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    called: dict[str, str] = {}
+
+    def fake_clone_repo(repo_url: str, destination: str | None = None) -> str:
+        called["destination"] = destination or ""
+        return f"cloned to {destination}"
+
+    monkeypatch.setattr("ai_core.tools.register_tools.clone_repo", fake_clone_repo)
+
+    registry = build_tool_registry()
+
+    result = registry.execute(
+        "clone_repo",
+        {"repo_url": "https://github.com/test/repo.git", "destination": "myrepo"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is True
+    assert called["destination"] == str((workspace / "myrepo").resolve())
+
+
+def test_git_push_rejects_repo_path_outside_workspace(tmp_path, monkeypatch) -> None:
+    """Git push must reject repo paths outside workspace."""
+    from ai_core.tools.registry import ToolExecutionContext
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    def fake_git_push_changes(repo_path: str, remote: str = "origin", branch: str | None = None, **kwargs) -> str:
+        return "pushed"
+
+    monkeypatch.setattr("ai_core.tools.register_tools.git_push_changes", fake_git_push_changes)
+
+    registry = build_tool_registry()
+
+    # Test with path traversal
+    result = registry.execute(
+        "push_changes",
+        {"path": "../outside", "remote": "origin"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "outside workspace" in str(result.error).lower()
+
+
+def test_create_repository_rejects_path_outside_workspace(tmp_path, monkeypatch) -> None:
+    """Create repository must reject paths outside workspace."""
+    from ai_core.tools.registry import ToolExecutionContext
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    def fake_create_repo(name: str, private: bool = False) -> dict[str, Any]:
+        return {"name": name, "private": private}
+
+    monkeypatch.setattr("ai_core.tools.register_tools.create_repo", fake_create_repo)
+    monkeypatch.setattr("ai_core.tools.register_tools.infer_repo_name", lambda path: "test")
+
+    registry = build_tool_registry()
+
+    # Test with path traversal
+    result = registry.execute(
+        "create_repository",
+        {"path": "../../etc"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is False
+    assert "outside workspace" in str(result.error).lower()
+
+
+def test_git_operations_accept_valid_workspace_paths(tmp_path, monkeypatch) -> None:
+    """Git operations should accept valid paths within workspace."""
+    from ai_core.tools.registry import ToolExecutionContext
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    called: dict[str, str] = {}
+
+    def fake_git_init(path: str) -> str:
+        called["path"] = path
+        return "initialized"
+
+    def fake_git_commit(path: str, message: str) -> str:
+        called["path"] = path
+        called["message"] = message
+        return "committed"
+
+    def fake_create_branch(path: str, branch_name: str) -> str:
+        called["path"] = path
+        called["branch"] = branch_name
+        return "branch created"
+
+    monkeypatch.setattr("ai_core.tools.register_tools.git_init", fake_git_init)
+    monkeypatch.setattr("ai_core.tools.register_tools.git_commit", fake_git_commit)
+    monkeypatch.setattr("ai_core.tools.register_tools.create_branch", fake_create_branch)
+
+    registry = build_tool_registry()
+
+    # Test git_init with relative path
+    result = registry.execute(
+        "git_init",
+        {"path": "project"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is True
+    assert called["path"] == str((workspace / "project").resolve())
+
+    # Test git_commit with relative path
+    result = registry.execute(
+        "git_commit",
+        {"path": "project", "message": "Initial commit"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is True
+    assert called["message"] == "Initial commit"
+
+    # Test create_branch
+    result = registry.execute(
+        "create_branch",
+        {"path": "project", "branch_name": "feature"},
+        ToolExecutionContext(cwd=str(workspace)),
+    )
+    assert result.success is True
+    assert called["branch"] == "feature"

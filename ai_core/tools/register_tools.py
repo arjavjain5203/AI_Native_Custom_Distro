@@ -5,6 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ai_core.core.workspace_boundary import (
+    WorkspaceBoundaryViolation,
+    validate_optional_path,
+    validate_path_within_workspace,
+)
 from ai_core.mcp import MCPClient
 
 from .filesystem import create_file, create_folder, list_files, read_file, update_file, write_file
@@ -17,7 +22,7 @@ from .github_tools import (
     push_file_contents,
 )
 from .mcp_tools import register_mcp_tools
-from .registry import ToolDefinition, ToolExecutionContext, ToolRegistry
+from .registry import ToolDefinition, ToolExecutionContext, ToolRegistry, ToolRegistryError
 from .shell import run_shell_command
 from .system_tools import docker_check, docker_run_command, pacman_install, pacman_query, pacman_remove
 
@@ -417,16 +422,31 @@ def _handle_run_shell_command(args: dict[str, Any], context: ToolExecutionContex
 
 
 def _resolve_path(path: str, context: ToolExecutionContext) -> str:
-    raw_path = Path(path).expanduser()
-    if raw_path.is_absolute():
-        return str(raw_path.resolve())
-    return str((Path(context.cwd).expanduser().resolve() / raw_path).resolve())
+    """Resolve a path within the workspace boundary."""
+    tool_name = context.metadata.get("tool_name", "")
+    try:
+        validated = validate_path_within_workspace(
+            path,
+            context.cwd,
+            context_description=tool_name,
+        )
+        return str(validated)
+    except WorkspaceBoundaryViolation as exc:
+        raise ToolRegistryError(str(exc))
 
 
 def _resolve_optional_path(path: Any, context: ToolExecutionContext) -> str:
-    if isinstance(path, str) and path.strip():
-        return _resolve_path(path, context)
-    return str(Path(context.cwd).expanduser().resolve())
+    """Resolve an optional path within the workspace boundary."""
+    tool_name = context.metadata.get("tool_name", "")
+    try:
+        validated = validate_optional_path(
+            path if isinstance(path, (str, Path)) else None,
+            context.cwd,
+            context_description=tool_name,
+        )
+        return str(validated)
+    except WorkspaceBoundaryViolation as exc:
+        raise ToolRegistryError(str(exc))
 
 
 def _resolve_optional_repo_path(path: Any, context: ToolExecutionContext) -> str:
