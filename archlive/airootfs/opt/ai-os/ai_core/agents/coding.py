@@ -58,10 +58,12 @@ class CodingAgent:
         model_manager: ModelManager | None = None,
         vector_store: VectorStore | None = None,
         tool_registry: ToolRegistry | None = None,
+        permission_manager: Any | None = None,
     ) -> None:
         self.model_manager = model_manager or ModelManager()
         self.vector_store = vector_store or VectorStore()
         self.tool_registry = tool_registry or build_tool_registry()
+        self.permission_manager = permission_manager
 
     def execute_step(self, instruction: str, cwd: str, step_args: dict[str, Any]) -> CodingStepResult:
         self._validate_inputs(instruction, cwd, step_args)
@@ -111,6 +113,25 @@ class CodingAgent:
         try:
             for action in generation.actions:
                 tool_name, tool_args = self._action_to_tool(action)
+                
+                # Check permissions before executing tool
+                if self.permission_manager is not None:
+                    tool_def = self.tool_registry.require(tool_name)
+                    policy = self.permission_manager.check_permission(
+                        tool_def.name, tool_def.category
+                    )
+                    if policy == "deny":
+                        raise ValueError(
+                            f"coding action '{tool_name}' denied by permission policy"
+                        )
+                    if policy == "prompt":
+                        # For now, coding agents cannot interactively prompt for approval
+                        # This will be enhanced in future iterations to support approval flows
+                        raise ValueError(
+                            f"coding action '{tool_name}' requires approval but interactive "
+                            "approval is not yet supported for coding agents"
+                        )
+                
                 target_paths = resolve_tool_targets(tool_name, tool_args, str(repo_root))
                 snapshots = snapshot_paths(target_paths)
                 old_content = ""

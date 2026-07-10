@@ -40,6 +40,11 @@ class StepRunner:
         self.tool_registry = tool_registry or build_tool_registry()
         self.permission_manager = permission_manager
         self.max_retries = max_retries
+        
+        # Inject permission_manager into coding_agent if it doesn't have one
+        if permission_manager is not None and hasattr(coding_agent, 'permission_manager'):
+            if coding_agent.permission_manager is None:
+                coding_agent.permission_manager = permission_manager
 
     def run(self, state: ExecutionState, step: PlanStep, *, skip_approval: bool = False) -> StepRunResult:
         """Execute one step using the current execution state."""
