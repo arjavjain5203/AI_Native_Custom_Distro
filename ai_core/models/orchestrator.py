@@ -532,7 +532,7 @@ User input:
                 r"\b(discuss|brainstorm|idea|plan|thinking about|talk about|want to build)\b",
                 text,
             )
-        )
+        )/
 
     @staticmethod
     def _looks_like_coding(text: str) -> bool:
