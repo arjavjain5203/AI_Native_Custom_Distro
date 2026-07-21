@@ -10,7 +10,7 @@ Re-exports from ``ai_core.memory``.
 """
 
 from ai_core.memory import (  # noqa: F401
-    TaskHistoryStore,/
+    TaskHistoryStore,
     VectorStore,
     WorkingMemoryStore,
 )

@@ -52,6 +52,10 @@ class FakeModelManager:
         assert task_type == "planning"
         return "mistral-air"
 
+    def run_role_model(self, role: str, prompt: str, *, timeout_seconds: float | None = None) -> str:
+        model_name = self.get_model_for_task("planning")
+        return self.run_model(model_name, prompt, task_type="planning")
+
     def run_model(self, model_name: str, prompt: str, *, runtime: str | None = None, task_type: str | None = None) -> str:
         assert model_name == "mistral-air"
         assert task_type == "planning"
@@ -72,6 +76,10 @@ class FakeAnalysisModelManager:
     def get_model_for_task(self, task_type: str) -> str:
         assert task_type == "analysis"
         return "mistral:7b"
+
+    def run_role_model(self, role: str, prompt: str, *, timeout_seconds: float | None = None) -> str:
+        model_name = self.get_model_for_task("analysis")
+        return self.run_model(model_name, prompt, task_type="analysis")
 
     def run_model(self, model_name: str, prompt: str, *, runtime: str | None = None, task_type: str | None = None) -> str:
         assert model_name == "mistral:7b"
