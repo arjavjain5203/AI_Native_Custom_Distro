@@ -41,7 +41,7 @@ class StepRunner:
         self.permission_manager = permission_manager
         self.max_retries = max_retries
 
-    def run(self, state: ExecutionState, step: PlanStep) -> StepRunResult:
+    def run(self, state: ExecutionState, step: PlanStep, *, skip_approval: bool = False) -> StepRunResult:
         """Execute one step using the current execution state."""
         step_index = state.step_index
         tool_definition: ToolDefinition | None = None
@@ -57,7 +57,7 @@ class StepRunner:
                     attempt=0,
                 )
 
-        if step.requires_approval:
+        if step.requires_approval and not skip_approval:
             approval = self.approval_store.create(state=state)
             self.history_store.record_execution_log(
                 task_id=state.task_id,

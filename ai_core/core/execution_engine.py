@@ -271,7 +271,7 @@ class ExecutionEngine:
         else:
             state.status = "running"
             self._store_execution_state(state)
-            result = self._run_plan(state)
+            result = self._run_plan(state, skip_approval_for_step=state.step_index)
 
         self.history_store.record_task(
             state.task_id,
@@ -290,7 +290,7 @@ class ExecutionEngine:
             result=result,
         )
 
-    def _run_plan(self, state: ExecutionState) -> TaskResult:
+    def _run_plan(self, state: ExecutionState, *, skip_approval_for_step: int | None = None) -> TaskResult:
         task_is_simple = str(state.context.get("task_complexity", "complex")) == "simple"
 
         for index in range(state.step_index, len(state.steps)):
@@ -314,7 +314,11 @@ class ExecutionEngine:
                 return self._merge_state_into_result(state, block_result)
             state.steps[index] = execution_step
 
-            step_result = self.step_runner.run(state, execution_step)
+            step_result = self.step_runner.run(
+                state,
+                execution_step,
+                skip_approval=(skip_approval_for_step == index),
+            )
 
             if step_result.status == "pending_approval":
                 state.status = "pending_approval"
