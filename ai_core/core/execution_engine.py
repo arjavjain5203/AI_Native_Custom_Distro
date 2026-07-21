@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from ai_core.agents import AnalysisAgent, CodingAgent, ExecutorAgent, PlannerAgent
 from ai_core.core.approvals import ApprovalStore
+from ai_core.core.permission_manager import PermissionManager
 from ai_core.core.rollback import RollbackManager
 from ai_core.core.session import SessionManager
 from ai_core.core.step_runner import StepRunner
@@ -53,6 +54,7 @@ class ExecutionEngine:
         step_runner: StepRunner | None = None,
         model_manager: ModelManager | None = None,
         download_manager: ModelDownloadManager | None = None,
+        permission_manager: PermissionManager | None = None,
     ) -> None:
         self.router = router
         self.planner = planner
@@ -71,6 +73,7 @@ class ExecutionEngine:
             history_store=history_store,
             rollback_manager=rollback_manager,
             tool_registry=tool_registry,
+            permission_manager=permission_manager,
         )
 
     def run_task(self, user_input: str, context: dict[str, Any]) -> ExecutionOutcome:
@@ -87,7 +90,12 @@ class ExecutionEngine:
             parent_task_id = self._resolve_parent_task_id(command, routing_context)
             requested_mode = self._predict_requested_mode(command, routing_context, session_id=cwd)
 
-            orchestrator_gate = self._guard_orchestrator(requested_mode=requested_mode)
+            allow_rule_based_fallback = bool(context.get("allow_rule_based_fallback", False))
+            orchestrator_gate = (
+                None
+                if allow_rule_based_fallback
+                else self._guard_orchestrator(requested_mode=requested_mode)
+            )
             if orchestrator_gate is not None:
                 result = orchestrator_gate
                 self._update_session_task_state(
@@ -114,7 +122,10 @@ class ExecutionEngine:
                         active_command=command,
                     )
                 else:
-                    planning_result, model_notices, planning_block = self._plan_with_lifecycle(command)
+                    planning_result, model_notices, planning_block = self._plan_with_lifecycle(
+                        command,
+                        allow_rule_based_fallback=allow_rule_based_fallback,
+                    )
                     if planning_block is not None or planning_result is None:
                         result = planning_block or self._build_lifecycle_failure(
                             message=BLOCK_MESSAGE,
@@ -457,7 +468,12 @@ class ExecutionEngine:
             errors=[{"message": FAILED_INSTALL_MESSAGE, "type": "model_install_failed"}],
         )
 
-    def _plan_with_lifecycle(self, command: str) -> tuple[PlanningResult | None, list[str], TaskResult | None]:
+    def _plan_with_lifecycle(
+        self,
+        command: str,
+        *,
+        allow_rule_based_fallback: bool = False,
+    ) -> tuple[PlanningResult | None, list[str], TaskResult | None]:
         notices: list[str] = []
         planning_role = "planning"
         model_role = planning_role
@@ -465,7 +481,7 @@ class ExecutionEngine:
         if self.model_manager is not None:
             state = self.model_manager.get_model_state(planning_role)
             model_name = self.model_manager.get_model_name_for_role(planning_role)
-            if state == ModelState.FAILED:
+            if state == ModelState.FAILED and not allow_rule_based_fallback:
                 return None, notices, self._build_lifecycle_failure(
                     message=FAILED_INSTALL_MESSAGE,
                     role=planning_role,
@@ -473,13 +489,17 @@ class ExecutionEngine:
                     model_state=state,
                     errors=[{"message": FAILED_INSTALL_MESSAGE, "type": "model_install_failed"}],
                 )
-            if state in {ModelState.NOT_INSTALLED, ModelState.DOWNLOADING}:
+            if state in {ModelState.NOT_INSTALLED, ModelState.DOWNLOADING} and not allow_rule_based_fallback:
                 if state == ModelState.NOT_INSTALLED:
                     self._enqueue_download(planning_role)
                 notices.extend([self._download_message(model_name), FALLBACK_MESSAGE])
                 model_role = "orchestrator"
 
-        planning_result = self._invoke_planner(command, model_role=model_role)
+        planning_result = self._invoke_planner(
+            command,
+            model_role=model_role,
+            use_model=not allow_rule_based_fallback,
+        )
         if model_role == "orchestrator" and not self._is_simple_task(planning_result.steps):
             return None, notices, self._build_lifecycle_failure(
                 message=BLOCK_MESSAGE,
@@ -591,9 +611,15 @@ class ExecutionEngine:
             "notices": notices,
         }
 
-    def _invoke_planner(self, command: str, *, model_role: str) -> PlanningResult:
+    def _invoke_planner(
+        self,
+        command: str,
+        *,
+        model_role: str,
+        use_model: bool = True,
+    ) -> PlanningResult:
         try:
-            return self.planner.plan_task(command, model_role=model_role)
+            return self.planner.plan_task(command, model_role=model_role, use_model=use_model)
         except TypeError:
             return self.planner.plan_task(command)
 

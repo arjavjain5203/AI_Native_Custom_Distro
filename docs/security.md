@@ -16,7 +16,8 @@ The platform is powerful because it can modify files, install packages, and inte
 
 ## Permission Model
 
-Permissions are defined in `permissions.json` and organized by tool and category.
+Permissions are defined in `permissions.json` and enforced at runtime by the
+`PermissionManager` (`ai_core/core/permission_manager.py`).
 
 ### Per-Tool Policies
 
@@ -28,17 +29,30 @@ Each tool has a policy that controls execution:
 | `prompt` | Show the operation and require user approval |
 | `deny` | Block execution entirely |
 
+### Resolution Order
+
+When the `StepRunner` prepares an executor tool, it consults the
+`PermissionManager` to determine the effective policy:
+
+1. **Per-tool entry**: `tools.<category>.<tool_name>.policy`
+2. **Category default**: `categories.<category>.policy`
+3. **File default**: `default_policy` from the JSON root
+4. **Hard-coded safe default**: `"prompt"`
+
+If the permission file is missing or malformed, the system logs a warning and
+falls back to `"prompt"` for all tools to prevent silent over-permissiveness.
+
 ### Category Defaults
 
 Tools are grouped into categories with default policies:
 
 | Category | Default | Examples |
 |----------|---------|----------|
-| `read_only` | `allow` | `read_file`, `list_directory`, `git_status` |
-| `write` | `prompt` | `write_file`, `git_commit`, `create_repo` |
-| `destructive` | `prompt` | `delete_file`, `git_push` |
-| `network` | `prompt` | `create_repo`, `push_file_contents` |
-| `system` | `deny` | `install_package` |
+| `filesystem` | `prompt` | `create_folder`, `read_file`, `write_file` |
+| `git` | `prompt` | `git_init`, `git_commit`, `push_changes` |
+| `shell` | `prompt` | `run_shell_command` |
+| `github` | `prompt` | `create_repository`, `push_file_contents` |
+| `system` | `deny` | `pacman_install`, `pacman_remove` |
 
 ### Approval Flow
 

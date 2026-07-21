@@ -8,118 +8,108 @@
         "policy": "allow",
         "description": "Read file contents — safe, no side effects"
       },
-      "list_directory": {
+      "list_files": {
         "policy": "allow",
         "description": "List directory contents"
+      },
+      "create_folder": {
+        "policy": "allow",
+        "description": "Create a new directory — low risk"
+      },
+      "create_file": {
+        "policy": "allow",
+        "description": "Create a new file — low risk"
       },
       "write_file": {
         "policy": "prompt",
         "description": "Write or overwrite a file — requires confirmation"
       },
-      "create_directory": {
+      "update_file": {
         "policy": "prompt",
-        "description": "Create a new directory"
-      },
-      "delete_file": {
-        "policy": "prompt",
-        "description": "Delete a file — destructive, always confirm"
-      },
-      "move_file": {
-        "policy": "prompt",
-        "description": "Move or rename a file"
+        "description": "Update existing file contents — requires confirmation"
       }
     },
     "git": {
-      "git_status": {
+      "git_init": {
         "policy": "allow",
-        "description": "Check repository status"
-      },
-      "git_diff": {
-        "policy": "allow",
-        "description": "Show working tree diff"
-      },
-      "git_log": {
-        "policy": "allow",
-        "description": "View commit history"
-      },
-      "git_add": {
-        "policy": "prompt",
-        "description": "Stage files for commit"
+        "description": "Initialize a new repository — low risk"
       },
       "git_commit": {
         "policy": "prompt",
         "description": "Create a commit"
       },
-      "git_push": {
+      "clone_repo": {
+        "policy": "prompt",
+        "description": "Clone a remote repository"
+      },
+      "create_branch": {
+        "policy": "allow",
+        "description": "Create or switch branches — low risk"
+      },
+      "push_changes": {
         "policy": "prompt",
         "description": "Push to remote — requires confirmation"
-      },
-      "git_init": {
-        "policy": "prompt",
-        "description": "Initialize a new repository"
       }
     },
     "shell": {
-      "run_command": {
+      "run_shell_command": {
         "policy": "prompt",
         "description": "Execute an arbitrary shell command — always confirm"
       }
     },
     "system": {
-      "system_info": {
+      "pacman_query": {
         "policy": "allow",
-        "description": "Read system information"
+        "description": "Query package information — safe, read-only"
       },
-      "install_package": {
+      "pacman_install": {
         "policy": "deny",
         "description": "Install a system package — disabled by default for safety"
+      },
+      "pacman_remove": {
+        "policy": "deny",
+        "description": "Remove a system package — disabled by default for safety"
+      },
+      "docker_check": {
+        "policy": "allow",
+        "description": "Check Docker status — safe, read-only"
+      },
+      "docker_run_command": {
+        "policy": "prompt",
+        "description": "Run a Docker command — requires confirmation"
       }
     },
     "github": {
-      "create_repo": {
+      "create_repository": {
         "policy": "prompt",
         "description": "Create a GitHub repository"
       },
-      "list_repos": {
-        "policy": "allow",
-        "description": "List user repositories"
-      }
-    },
-    "docker": {
-      "build": {
+      "create_branch_reference": {
         "policy": "prompt",
-        "description": "Build a Docker image"
+        "description": "Create a branch reference on GitHub"
       },
-      "run": {
+      "push_file_contents": {
         "policy": "prompt",
-        "description": "Run a Docker container"
-      },
-      "stop": {
-        "policy": "prompt",
-        "description": "Stop a Docker container"
-      },
-      "ps": {
-        "policy": "allow",
-        "description": "List Docker containers"
+        "description": "Push file contents to GitHub"
       }
     }
   },
   "categories": {
-    "read_only": {
-      "policy": "allow",
-      "description": "Operations that only read data"
-    },
-    "write": {
+    "filesystem": {
       "policy": "prompt",
       "description": "Operations that modify files or state"
     },
-    "destructive": {
+    "git": {
       "policy": "prompt",
-      "description": "Operations that delete or overwrite data"
+      "description": "Git operations"
     },
-    "network": {
+    "shell": {
       "policy": "prompt",
-      "description": "Operations that access remote services"
+      "description": "Shell command execution"
+    },
+    "github": {
+      "policy": "prompt",
+      "description": "Operations that access GitHub"
     },
     "system": {
       "policy": "deny",
