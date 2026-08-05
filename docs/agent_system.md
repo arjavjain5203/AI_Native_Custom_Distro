@@ -12,7 +12,7 @@ The platform uses multiple specialized agents because a single model trying to b
 - no agent executes tools directly except through the tool engine
 - execution remains bounded by task state and step count
 - plans are reviewed before sensitive work begins
-- rule-based fallbacks ensure the system works without a running model
+- model availability is required for intent classification and planning; failures are surfaced explicitly
 
 ## Planner Agent (`ai_core/agents/planner.py`)
 
@@ -30,20 +30,11 @@ The Planner Agent converts a natural-language goal into a structured sequence of
 3. The response is parsed as a JSON array of plan steps
 4. Each step is validated against the allowed tool set
 
-### Fallback Planning
+### Model-Only Planning
 
-If the model is unavailable or returns invalid output, the planner falls back to rule-based pattern matching for common commands:
-
-- `create folder <path>` → `create_folder` tool
-- `create file <path>` → `create_file` tool
-- `read file <path>` → `read_file` tool
-- `git init` → `git_init` tool
-- `git commit <message>` → `git_commit` tool
-- `clone repo <url>` → `clone_repo` tool
-- `push changes` → `push_changes` tool (requires approval)
-- `install package <name>` → `pacman_install` tool (requires approval)
-- Coding-related requests → `coding_pipeline` tool
-- Analysis-related requests → `analysis_pipeline` tool
+The planner does not infer plans from keywords or substitute hardcoded steps when
+the model is unavailable. Model errors and invalid model output are returned to
+the caller so the task cannot execute an unreviewed deterministic guess.
 
 ### Plan Step Structure
 

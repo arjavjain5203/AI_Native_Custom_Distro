@@ -14,24 +14,18 @@ class FailingOllamaClient:
         raise OllamaError("ollama unavailable")
 
 
-def test_planner_falls_back_when_ollama_is_unavailable() -> None:
+def test_planner_requires_ollama_for_planning() -> None:
     planner = PlannerAgent(ollama_client=FailingOllamaClient())
-    steps = planner.plan("create a folder demo")
-
-    assert len(steps) == 1
-    assert steps[0].tool_name == "create_folder"
-    assert steps[0].args == {"path": "demo"}
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        planner.plan("create a folder demo")
 
 
 def test_executor_creates_folder_in_cwd(tmp_path: Path) -> None:
     planner = PlannerAgent(ollama_client=FailingOllamaClient())
     executor = ExecutorAgent()
 
-    steps = planner.plan("create a folder project")
-    result = executor.execute(steps, cwd=str(tmp_path))
-
-    assert result.success is True
-    assert (tmp_path / "project").is_dir()
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        planner.plan("create a folder project")
 
 
 def test_executor_rejects_non_executor_steps(tmp_path: Path) -> None:
@@ -70,6 +64,17 @@ def test_planner_can_use_model_manager_for_planning() -> None:
     assert len(steps) == 1
     assert steps[0].tool_name == "create_folder"
     assert steps[0].args == {"path": "demo"}
+
+
+def test_planner_propagates_model_failure() -> None:
+    class FailingModelManager:
+        def run_role_model(self, role: str, prompt: str) -> str:
+            raise OllamaError("model unavailable")
+
+    planner = PlannerAgent(model_manager=FailingModelManager())  # type: ignore[arg-type]
+
+    with pytest.raises(OllamaError, match="model unavailable"):
+        planner.plan_task("create a folder demo")
 
 
 class FakeAnalysisModelManager:

@@ -16,19 +16,10 @@ from ai_core.core.types import ExecutionOutcome, ExecutionState, PlanStep, Plann
 from ai_core.memory import TaskHistoryStore, VectorStore, WorkingMemoryStore
 from ai_core.models.download_manager import ModelDownloadManager
 from ai_core.models.manager import ModelManager, ModelManagerError, ModelState
-from ai_core.models.orchestrator import Orchestrator
 from ai_core.models.router import ModelRouter
 from ai_core.tools import ToolRegistry
 
-ORCHESTRATOR_MISSING_MESSAGE = (
-    "Orchestrator model is not installed yet. Please wait while it is downloading. "
-    "You can continue using normal terminal commands."
-)
-CONVERSATION_ORCHESTRATOR_MISSING_MESSAGE = (
-    "AI system is not ready yet. Please wait for the orchestrator model to finish downloading."
-)
 DOWNLOAD_MESSAGE_TEMPLATE = "Model {name} is downloading. You can run basic tasks."
-FALLBACK_MESSAGE = "Using a smaller model because the preferred model is still downloading."
 BLOCK_MESSAGE = "This task requires a more capable model. Please wait for the model to finish downloading."
 FAILED_INSTALL_MESSAGE = "Required model failed to install. Please retry installation."
 
@@ -87,116 +78,87 @@ class ExecutionEngine:
 
         try:
             routing_context = self._build_routing_context(cwd, command)
-            parent_task_id = self._resolve_parent_task_id(command, routing_context)
-            requested_mode = self._predict_requested_mode(command, routing_context, session_id=cwd)
+            decision = self.router.classify(command, routing_context, session_id=cwd)
+            routing = asdict(self.router.selection_for_decision(decision))
+            routing["mode"] = decision.get("mode")
+            routing["confidence"] = decision.get("confidence")
 
-            allow_rule_based_fallback = bool(context.get("allow_rule_based_fallback", False))
-            orchestrator_gate = (
-                None
-                if allow_rule_based_fallback
-                else self._guard_orchestrator(requested_mode=requested_mode)
-            )
-            if orchestrator_gate is not None:
-                result = orchestrator_gate
+            if decision.get("mode") == "conversation":
+                result = self._handle_conversation(command, cwd, routing_context, routing)
                 self._update_session_task_state(
                     cwd,
-                    status="failed",
-                    task_type="planning",
-                    agent="planning",
+                    status="conversation",
+                    task_type=str(routing.get("task_type", "planning")),
+                    agent=str(routing.get("role", "planning")),
                     active_command=command,
-                    task_id=task_id,
                 )
             else:
-                decision = self.router.classify(command, routing_context, session_id=cwd)
-                routing = asdict(self.router.selection_for_decision(decision))
-                routing["mode"] = decision.get("mode")
-                routing["confidence"] = decision.get("confidence")
-
-                if decision.get("mode") == "conversation":
-                    result = self._handle_conversation(command, cwd, routing_context, routing)
+                planning_result, model_notices, planning_block = self._plan_with_lifecycle(command)
+                if planning_block is not None or planning_result is None:
+                    result = planning_block or self._build_lifecycle_failure(
+                        message=BLOCK_MESSAGE,
+                        errors=[{"message": BLOCK_MESSAGE, "type": "model_unavailable"}],
+                        routing=routing,
+                    )
                     self._update_session_task_state(
                         cwd,
-                        status="conversation",
+                        status="failed",
                         task_type=str(routing.get("task_type", "planning")),
                         agent=str(routing.get("role", "planning")),
                         active_command=command,
+                        task_id=task_id,
                     )
                 else:
-                    planning_result, model_notices, planning_block = self._plan_with_lifecycle(
-                        command,
-                        allow_rule_based_fallback=allow_rule_based_fallback,
+                    task_complexity = "simple" if self._is_simple_task(planning_result.steps) else "complex"
+                    state = ExecutionState(
+                        task_id=task_id,
+                        command=command,
+                        cwd=cwd,
+                        steps=list(planning_result.steps),
+                        routing=routing,
+                        planning_metadata={
+                            "source": planning_result.source,
+                            "validation": planning_result.validation,
+                        },
+                        context={
+                            **dict(context),
+                            "task_complexity": task_complexity,
+                            "model_notices": list(model_notices),
+                        },
+                        status="running",
                     )
-                    if planning_block is not None or planning_result is None:
-                        result = planning_block or self._build_lifecycle_failure(
-                            message=BLOCK_MESSAGE,
-                            errors=[{"message": BLOCK_MESSAGE, "type": "model_unavailable"}],
-                            routing=routing,
-                        )
-                        self._update_session_task_state(
-                            cwd,
-                            status="failed",
-                            task_type=str(routing.get("task_type", "planning")),
-                            agent=str(routing.get("role", "planning")),
-                            active_command=command,
+                    self._store_execution_state(state)
+                    self._update_session_task_state(
+                        cwd,
+                        status="running",
+                        task_type=str(routing.get("task_type", "planning")),
+                        agent=str(routing.get("role", "planning")),
+                        active_command=command,
+                        task_id=task_id,
+                    )
+                    created_state = True
+                    if state.steps:
+                        self.history_store.record_scratchpad(
                             task_id=task_id,
-                        )
-                    else:
-                        task_complexity = "simple" if self._is_simple_task(planning_result.steps) else "complex"
-                        state = ExecutionState(
-                            task_id=task_id,
-                            command=command,
-                            cwd=cwd,
-                            steps=list(planning_result.steps),
                             step_index=0,
-                            step_results=[],
-                            files_modified=[],
-                            steps_completed=[],
-                            errors=[],
-                            routing=routing,
-                            planning_metadata={
-                                "source": planning_result.source,
-                                "validation": planning_result.validation,
+                            category="model_response",
+                            payload={
+                                "routing_decision": decision,
+                                "planner_steps": self._serialize_plan_steps(state.steps),
                             },
-                            context={
-                                **dict(context),
-                                "parent_task_id": parent_task_id,
+                        )
+                        self.history_store.record_scratchpad(
+                            task_id=task_id,
+                            step_index=0,
+                            category="validation",
+                            payload={
+                                "planning_source": planning_result.source,
+                                "planning_validation": planning_result.validation,
                                 "task_complexity": task_complexity,
                                 "model_notices": list(model_notices),
                             },
-                            status="running",
                         )
-                        self._store_execution_state(state)
-                        self._update_session_task_state(
-                            cwd,
-                            status="running",
-                            task_type=str(routing.get("task_type", "planning")),
-                            agent=str(routing.get("role", "planning")),
-                            active_command=command,
-                            task_id=task_id,
-                        )
-                        created_state = True
-                        if state.steps:
-                            self.history_store.record_scratchpad(
-                                task_id=task_id,
-                                step_index=0,
-                                category="model_response",
-                                payload={
-                                    "routing_decision": decision,
-                                    "planner_steps": self._serialize_plan_steps(state.steps),
-                                },
-                            )
-                            self.history_store.record_scratchpad(
-                                task_id=task_id,
-                                step_index=0,
-                                category="validation",
-                                payload={
-                                    "planning_source": planning_result.source,
-                                    "planning_validation": planning_result.validation,
-                                    "task_complexity": task_complexity,
-                                    "model_notices": list(model_notices),
-                                },
-                            )
-                        result = self._run_plan(state)
+                    result = self._run_plan(state)
         except (ValueError, RuntimeError, ModelManagerError) as exc:
             result = TaskResult(
                 success=False,
@@ -433,59 +395,17 @@ class ExecutionEngine:
             "related_tasks": self.vector_store.get_related_tasks(command, cwd, limit=3),
         }
 
-    def _guard_orchestrator(self, *, requested_mode: str) -> TaskResult | None:
-        if self.model_manager is None:
-            return None
-
-        role = "orchestrator"
-        state = self.model_manager.get_model_state(role)
-        model_name = self.model_manager.get_model_name_for_role(role)
-        missing_message = (
-            CONVERSATION_ORCHESTRATOR_MISSING_MESSAGE
-            if requested_mode == "conversation"
-            else ORCHESTRATOR_MISSING_MESSAGE
-        )
-        if state == ModelState.INSTALLED:
-            return None
-        if state == ModelState.NOT_INSTALLED:
-            self._enqueue_download(role)
-            return self._build_lifecycle_failure(
-                message=missing_message,
-                role=role,
-                model_name=model_name,
-                model_state=ModelState.DOWNLOADING,
-                notices=[self._download_message(model_name)],
-            )
-        if state == ModelState.DOWNLOADING:
-            return self._build_lifecycle_failure(
-                message=missing_message,
-                role=role,
-                model_name=model_name,
-                model_state=state,
-                notices=[self._download_message(model_name)],
-            )
-        return self._build_lifecycle_failure(
-            message=FAILED_INSTALL_MESSAGE,
-            role=role,
-            model_name=model_name,
-            model_state=state,
-            errors=[{"message": FAILED_INSTALL_MESSAGE, "type": "model_install_failed"}],
-        )
-
     def _plan_with_lifecycle(
         self,
         command: str,
-        *,
-        allow_rule_based_fallback: bool = False,
     ) -> tuple[PlanningResult | None, list[str], TaskResult | None]:
         notices: list[str] = []
         planning_role = "planning"
-        model_role = planning_role
 
         if self.model_manager is not None:
             state = self.model_manager.get_model_state(planning_role)
             model_name = self.model_manager.get_model_name_for_role(planning_role)
-            if state == ModelState.FAILED and not allow_rule_based_fallback:
+            if state == ModelState.FAILED:
                 return None, notices, self._build_lifecycle_failure(
                     message=FAILED_INSTALL_MESSAGE,
                     role=planning_role,
@@ -493,26 +413,20 @@ class ExecutionEngine:
                     model_state=state,
                     errors=[{"message": FAILED_INSTALL_MESSAGE, "type": "model_install_failed"}],
                 )
-            if state in {ModelState.NOT_INSTALLED, ModelState.DOWNLOADING} and not allow_rule_based_fallback:
+            if state in {ModelState.NOT_INSTALLED, ModelState.DOWNLOADING}:
                 if state == ModelState.NOT_INSTALLED:
                     self._enqueue_download(planning_role)
-                notices.extend([self._download_message(model_name), FALLBACK_MESSAGE])
-                model_role = "orchestrator"
+                notices.append(self._download_message(model_name))
+                return None, notices, self._build_lifecycle_failure(
+                    message=BLOCK_MESSAGE,
+                    role=planning_role,
+                    model_name=model_name,
+                    model_state=state,
+                    notices=notices,
+                    errors=[{"message": BLOCK_MESSAGE, "type": "model_unavailable"}],
+                )
 
-        planning_result = self._invoke_planner(
-            command,
-            model_role=model_role,
-            use_model=not allow_rule_based_fallback,
-        )
-        if model_role == "orchestrator" and not self._is_simple_task(planning_result.steps):
-            return None, notices, self._build_lifecycle_failure(
-                message=BLOCK_MESSAGE,
-                role=planning_role,
-                model_name=self._model_name_for_role(planning_role),
-                model_state=self._model_state_for_role(planning_role),
-                notices=notices,
-                errors=[{"message": BLOCK_MESSAGE, "type": "model_unavailable"}],
-            )
+        planning_result = self._invoke_planner(command, model_role=planning_role)
         return planning_result, notices, None
 
     def _prepare_step_for_execution(
@@ -549,9 +463,6 @@ class ExecutionEngine:
                 steps_completed=list(state.steps_completed),
                 existing_errors=list(state.errors),
             )
-        override = lifecycle["fallback_role"]
-        if isinstance(override, str):
-            execution_step.args["_model_role_override"] = override
         self._append_model_notices(state, list(lifecycle["notices"]))
         return execution_step, None
 
@@ -564,7 +475,6 @@ class ExecutionEngine:
             return {
                 "block": False,
                 "message": "",
-                "fallback_role": None,
                 "state": state,
                 "model_name": model_name,
                 "notices": notices,
@@ -575,41 +485,13 @@ class ExecutionEngine:
             state = ModelState.DOWNLOADING
 
         if state == ModelState.FAILED:
-            return {
-                "block": True,
-                "message": FAILED_INSTALL_MESSAGE,
-                "fallback_role": None,
-                "state": state,
-                "model_name": model_name,
-                "notices": notices,
-            }
-
-        notices.append(self._download_message(model_name))
-        if role == "coding":
-            return {
-                "block": True,
-                "message": BLOCK_MESSAGE,
-                "fallback_role": None,
-                "state": state,
-                "model_name": model_name,
-                "notices": notices,
-            }
-
-        if task_is_simple:
-            notices.append(FALLBACK_MESSAGE)
-            return {
-                "block": False,
-                "message": FALLBACK_MESSAGE,
-                "fallback_role": "orchestrator",
-                "state": state,
-                "model_name": model_name,
-                "notices": notices,
-            }
-
+            message = FAILED_INSTALL_MESSAGE
+        else:
+            notices.append(self._download_message(model_name))
+            message = BLOCK_MESSAGE
         return {
             "block": True,
-            "message": BLOCK_MESSAGE,
-            "fallback_role": None,
+            "message": message,
             "state": state,
             "model_name": model_name,
             "notices": notices,
@@ -620,10 +502,9 @@ class ExecutionEngine:
         command: str,
         *,
         model_role: str,
-        use_model: bool = True,
     ) -> PlanningResult:
         try:
-            return self.planner.plan_task(command, model_role=model_role, use_model=use_model)
+            return self.planner.plan_task(command, model_role=model_role)
         except TypeError:
             return self.planner.plan_task(command)
 
@@ -730,18 +611,6 @@ class ExecutionEngine:
         )
 
     @staticmethod
-    def _resolve_parent_task_id(command: str, routing_context: dict[str, Any]) -> str | None:
-        current_task_state = routing_context.get("current_task_state")
-        if not isinstance(current_task_state, dict):
-            return None
-        task_id = current_task_state.get("task_id")
-        if not isinstance(task_id, str) or not task_id.strip():
-            return None
-        if not Orchestrator._looks_like_continuation(command.lower()):
-            return None
-        return task_id
-
-    @staticmethod
     def _state_parent_task_id(state: ExecutionState) -> str | None:
         parent_task_id = state.context.get("parent_task_id")
         if isinstance(parent_task_id, str) and parent_task_id.strip():
@@ -838,37 +707,16 @@ class ExecutionEngine:
         session_id: str | None = None,
     ) -> str:
         orchestrator = getattr(self.router, "orchestrator", None)
-        if orchestrator is not None and hasattr(orchestrator, "generate_conversation_response"):
-            return str(
-                orchestrator.generate_conversation_response(
-                    command,
-                    routing_context,
-                    session_id=session_id,
-                )
-            ).strip()
-        return "I can help with questions or tasks. Tell me what you want to understand or what you want me to do."
-
-    def _predict_requested_mode(
-        self,
-        command: str,
-        routing_context: dict[str, Any],
-        *,
-        session_id: str | None = None,
-    ) -> str:
         orchestrator = getattr(self.router, "orchestrator", None)
-        if orchestrator is not None and hasattr(orchestrator, "preview_fallback_classification"):
-            try:
-                decision = orchestrator.preview_fallback_classification(
-                    command,
-                    routing_context,
-                    session_id=session_id,
-                )
-                mode = str(decision.get("mode", "execution"))
-                if mode in {"conversation", "execution"}:
-                    return mode
-            except Exception:
-                return "execution"
-        return "execution"
+        if orchestrator is None or not hasattr(orchestrator, "generate_conversation_response"):
+            raise RuntimeError("conversation model is unavailable")
+        return str(
+            orchestrator.generate_conversation_response(
+                command,
+                routing_context,
+                session_id=session_id,
+            )
+        ).strip()
 
     def _store_execution_state(self, state: ExecutionState) -> None:
         self.working_memory_store.create(

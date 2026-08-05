@@ -454,7 +454,7 @@ required_storage_kib() {
     while IFS= read -r model_name; do
         [[ -n "${model_name}" ]] || continue
         models+=("${model_name}")
-    done < <(build_unique_models)
+    done < <(read_config_models)
 
     profile_python storage "${models[@]}"
 }
@@ -573,59 +573,48 @@ run_model_install() {
     return 0
 }
 
-choose_setup_mode() {
-    local choice
-    choice="$(prompt_with_timeout \
-        $'Quick setup or advanced setup?\n1. Quick (recommended)\n2. Advanced' \
-        "1")"
-    choice="$(normalize_menu_choice "${choice}")"
-    case "${choice}" in
-        1)
-            printf 'quick\n'
-            ;;
-        2)
-            printf 'advanced\n'
-            ;;
-        *)
-            log "Invalid choice. Defaulting to quick setup."
-            printf 'quick\n'
-            ;;
-    esac
+ensure_ai_daemon_ready() {
+    local elapsed=0
+
+    systemctl start ai-os.service >/dev/null 2>&1 || true
+    while (( elapsed < 30 )); do
+        if curl -fsS --max-time 2 http://127.0.0.1:8000/health >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+        elapsed=$(( elapsed + 1 ))
+    done
+
+    return 1
 }
 
-choose_advanced_profile() {
-    local ram_gb="$1"
-    local recommended_profile="$2"
-    local alternative_choice alternative_label recommended_label
-    local choice
+run_model_setup() {
+    local output
 
-    recommended_label="$(profile_label "${recommended_profile}")"
-    alternative_choice="$(alternative_profile "${ram_gb}")"
-    alternative_label="$(profile_label "${alternative_choice}")"
-    choice="$(prompt_with_timeout \
-        $'Select a model bundle to install:\n1. '"${recommended_label}"$'\n2. '"${alternative_label}"$'\n3. Skip setup' \
-        "1")"
-    choice="${choice,,}"
-    case "${choice}" in
-        1|recommended)
-            printf '%s\n' "${recommended_profile}"
-            ;;
-        2|alternative|alt)
-            printf '%s\n' "${alternative_choice}"
-            ;;
-        3|skip)
-            printf 'skip\n'
-            ;;
-        *)
-            log "Invalid choice. Defaulting to ${recommended_label}."
-            printf '%s\n' "${recommended_profile}"
-            ;;
-    esac
+    if ! ensure_ai_daemon_ready; then
+        log "AI daemon is not ready; model setup cannot continue."
+        emit_failure "AI_DAEMON_NOT_READY"
+        return 1
+    fi
+
+    if ! output="$(INTERACTIVE=${INTERACTIVE} AI_OS_INSTALL_ROOT=${AI_OS_INSTALL_ROOT} /usr/local/bin/ai-os models setup 2>&1)"; then
+        log "Model setup failed: ${output}"
+        emit_failure "MODEL_SETUP_FAILED"
+        return 1
+    fi
+    while IFS= read -r line; do
+        [[ -n "${line}" ]] && log "${line}"
+    done <<< "${output}"
+    if grep -Fq '"skipped": true' <<< "${output}"; then
+        log "Setup skipped. Run ai-os models setup later to configure AI models."
+        emit_failure "SETUP_SKIPPED"
+        return 1
+    fi
+    return 0
 }
 
 finalize_successful_setup() {
     log "Finalizing setup..."
-    write_model_config
     validate_written_config
     emit_stage "MODEL_DOWNLOADS_BACKGROUND"
     touch "${STAMP_FILE}"
@@ -635,7 +624,7 @@ finalize_successful_setup() {
 }
 
 main() {
-    local ram_gb cpu_cores recommended_profile setup_mode selected_profile
+    local ram_gb cpu_cores
 
     detect_interactive_mode
     ensure_dirs
@@ -674,22 +663,8 @@ main() {
         exit 0
     fi
 
-    log "Recommending models..."
-    recommended_profile="$(recommend_profile "${ram_gb}")"
-    load_profile_models "${recommended_profile}"
-
-    setup_mode="$(choose_setup_mode)"
-    if [[ "${setup_mode}" == "advanced" ]]; then
-        selected_profile="$(choose_advanced_profile "${ram_gb}" "${recommended_profile}")"
-        if [[ "${selected_profile}" == "skip" ]]; then
-            log "Setup skipped. Run ai-os-installer later to configure AI models."
-            emit_failure "SETUP_SKIPPED"
-            exit 0
-        fi
-        load_profile_models "${selected_profile}"
-    fi
-
-    print_profile_summary
+    log "Starting interactive model setup..."
+    run_model_setup || exit 0
     if ! ensure_storage_capacity; then
         exit 0
     fi

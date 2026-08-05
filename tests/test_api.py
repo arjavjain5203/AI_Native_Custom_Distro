@@ -55,6 +55,12 @@ class InstalledModelsOllamaClient:
     ) -> str:
         if model is not None and keep_alive != 0:
             self.running_models.add(model)
+        if "task_type" in prompt and "Return valid JSON only" in prompt:
+            return '{"mode":"execution","task_type":"system","agent":"planning","confidence":0.95}'
+        if "JSON array" in prompt:
+            if "install package" in prompt:
+                return '[{"description":"Install package","role":"executor","tool_name":"pacman_install","args":{"package":"nano"},"requires_approval":true,"approval_category":"package_install"}]'
+            return '[{"description":"Create folder","role":"executor","tool_name":"create_folder","args":{"path":"test"}}]'
         return "[]"
 
     def list_installed_models(self) -> set[str]:
@@ -112,6 +118,14 @@ class RecordingRouter:
 
 
 class ConversationRouter(RecordingRouter):
+    class StubOrchestrator:
+        def generate_conversation_response(self, task: str, context: dict[str, object], *, session_id: str | None = None) -> str:
+            return "Conversation response."
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.orchestrator = self.StubOrchestrator()
+
     def classify(
         self,
         task: str,
@@ -135,7 +149,7 @@ class StubPlanningAgent:
     def plan_task(self, command: str) -> PlanningResult:
         return PlanningResult(
             steps=self.steps,
-            source="fallback",
+            source="model",
             validation={"step_count": len(self.steps)},
         )
 
@@ -266,6 +280,9 @@ class StubDownloadManager:
         self.retry_all_calls += 1
         return {"queued_roles": ["intent", "planning"], "message": "Model downloads resumed."}
 
+    def ensure_configured_bundle_queued(self, *, clear_failed: bool = False) -> list[str]:
+        return ["orchestrator", "planning", "coding", "analysis"]
+
 
 def build_model_manager(tmp_path: Path, installed_models: set[str] | None = None) -> ModelManager:
     return ModelManager(
@@ -278,7 +295,7 @@ def build_model_manager(tmp_path: Path, installed_models: set[str] | None = None
 
 def test_api_health_and_task_flow(tmp_path: Path) -> None:
     db_path = tmp_path / "history.db"
-    planner = PlannerAgent(ollama_client=FailingOllamaClient())
+    planner = PlannerAgent(ollama_client=InstalledModelsOllamaClient())
     history_store = TaskHistoryStore(db_path)
     working_memory_store = WorkingMemoryStore()
     model_manager = build_model_manager(tmp_path)
@@ -318,6 +335,22 @@ def test_api_health_and_task_flow(tmp_path: Path) -> None:
             )
             assert updated_model.status_code == 200
             assert updated_model.json()["planning"]["configured"]["ollama"] == "mistral:7b"
+
+            setup = await client.post(
+                "/models/setup",
+                json={
+                    "roles": {
+                        "intent": "phi3:mini",
+                        "planning": "mistral:7b",
+                        "coding": "qwen2.5-coder:7b",
+                        "analysis": "mistral:7b",
+                    }
+                },
+            )
+            assert setup.status_code == 200
+            assert setup.json()["queued_roles"] == ["coding"]
+            system_config = json.loads((tmp_path / "system-models.json").read_text(encoding="utf-8"))
+            assert system_config["intent"]["ollama"] == "phi3:mini"
 
             workdir = tmp_path / "workspace"
             workdir.mkdir()
@@ -412,7 +445,7 @@ def test_api_exposes_model_download_retry_endpoint(tmp_path: Path) -> None:
 
 def test_api_passes_session_context_to_router(tmp_path: Path) -> None:
     db_path = tmp_path / "history.db"
-    planner = PlannerAgent(ollama_client=FailingOllamaClient())
+    planner = PlannerAgent(ollama_client=InstalledModelsOllamaClient())
     model_manager = build_model_manager(tmp_path)
     session_manager = SessionManager()
     router = RecordingRouter(session_manager=session_manager)
@@ -586,5 +619,34 @@ def test_api_delegates_task_and_approval_execution_to_engine(tmp_path: Path) -> 
 
         assert engine.run_calls == [("create a folder demo", {"cwd": str(workdir)})]
         assert engine.approval_calls == [("approval-1234", "token-1", "deny")]
+
+    asyncio.run(run_scenario())
+
+
+def test_api_does_not_enable_rule_based_fallback(tmp_path: Path) -> None:
+    engine = StubExecutionEngine()
+    app = create_app(execution_engine=engine, vector_store=VectorStore(db_path=tmp_path / "vectors.db"))  # type: ignore[arg-type]
+
+    async def run_scenario() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            workdir = tmp_path / "workspace"
+            workdir.mkdir()
+
+            response = await client.post(
+                "/task",
+                json={
+                    "command": "create a folder demo",
+                    "cwd": str(workdir),
+                },
+            )
+
+            assert response.status_code == 200
+            assert engine.run_calls == [
+                (
+                    "create a folder demo",
+                    {"cwd": str(workdir)},
+                )
+            ]
 
     asyncio.run(run_scenario())

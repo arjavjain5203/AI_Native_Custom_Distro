@@ -30,7 +30,6 @@ class TaskRequest(BaseModel):
 
     command: str = Field(..., min_length=1)
     cwd: str | None = None
-    allow_rule_based_fallback: bool = False
 
 
 class PlanStepResponse(BaseModel):
@@ -110,6 +109,12 @@ class ModelRoleUpdateRequest(BaseModel):
     role: str = Field(..., min_length=1)
     runtime: str = Field(..., min_length=1)
     model_name: str = Field(..., min_length=1)
+
+
+class ModelSetupRequest(BaseModel):
+    """Complete system model setup payload."""
+
+    roles: dict[str, str]
 
 
 class ModelDownloadRequest(BaseModel):
@@ -248,8 +253,6 @@ def create_app(
             raise HTTPException(status_code=400, detail=f"cwd does not exist: {cwd_path}")
         try:
             context: dict[str, Any] = {"cwd": str(cwd_path)}
-            if payload.allow_rule_based_fallback:
-                context["allow_rule_based_fallback"] = True
             return to_task_response(
                 execution_engine.run_task(
                     payload.command,
@@ -319,6 +322,16 @@ def create_app(
     async def set_model_role(payload: ModelRoleUpdateRequest) -> dict[str, Any]:
         try:
             return model_manager.set_role_model(payload.role, payload.runtime, payload.model_name)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/models/setup", response_model=dict[str, Any])
+    async def setup_models(payload: ModelSetupRequest) -> dict[str, Any]:
+        try:
+            response = model_manager.configure_system_models(payload.roles)
+            response["queued_roles"] = download_manager.ensure_configured_bundle_queued(clear_failed=True)
+            response["message"] = "Model configuration saved. Downloading configured models in background."
+            return response
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -35,8 +35,8 @@ from ai_core.models.manager import ModelManager
 class FakeOllamaClient:
     """Simulates Ollama with models installed but returning empty generation.
 
-    This triggers the deterministic fallback planner without hitting
-    the 'model unavailable' gate.
+    This supplies deterministic model responses without requiring a live
+    Ollama service.
     """
 
     def __init__(self) -> None:
@@ -46,6 +46,19 @@ class FakeOllamaClient:
     def generate(self, prompt: str, model: str | None = None, **kw: Any) -> str:
         if model is not None and kw.get("keep_alive") != 0:
             self.running_models.add(model)
+        if "JSON array" in prompt:
+            if "install package" in prompt:
+                return '[{"description":"Install package","role":"executor","tool_name":"pacman_install","args":{"package":"nano"},"requires_approval":true,"approval_category":"package_install"}]'
+            path = "test_project"
+            for candidate in ("myproject", "logged_task", "scratchpad_test", "approved_project", "rollback_target"):
+                if candidate in prompt:
+                    path = candidate
+                    break
+            return f'[{"description":"Create folder","role":"executor","tool_name":"create_folder","args":{"path":"{path}"}}]'
+        if "task_type" in prompt and "Return valid JSON only" in prompt:
+            if "conversation" in prompt.lower() or "how are you" in prompt.lower():
+                return '{"mode":"conversation","task_type":"planning","agent":"planning","confidence":0.95}'
+            return '{"mode":"execution","task_type":"system","agent":"planning","confidence":0.95}'
         return "[]"
 
     def list_installed_models(self) -> set[str]:
@@ -137,7 +150,7 @@ class TestDaemonStartup:
                 health = await client.get("/health")
                 assert health.status_code == 200
 
-                # Task submission should still work (deterministic fallback)
+                # Task submission should return a model-backed result.
                 workdir = tmp_path / "workspace"
                 workdir.mkdir()
                 resp = await client.post("/task", json={
@@ -145,7 +158,7 @@ class TestDaemonStartup:
                     "cwd": str(workdir),
                 })
                 assert resp.status_code == 200
-                # Should succeed via deterministic fallback, not crash
+                # The fake model returns a valid plan without a live Ollama.
                 body = resp.json()
                 assert body["status"] in ("completed", "failed", "pending_approval")
 

@@ -223,6 +223,25 @@ class ModelManager:
         )
         return self.get_models()
 
+    def configure_system_models(self, assignments: dict[str, str]) -> dict[str, Any]:
+        """Persist a complete Ollama role bundle in the system config."""
+        required_roles = {"intent", "planning", "coding", "analysis"}
+        if set(assignments) != required_roles:
+            raise ModelManagerError("model setup requires intent, planning, coding, and analysis roles")
+        if any(not isinstance(model_name, str) or not model_name.strip() for model_name in assignments.values()):
+            raise ModelManagerError("model setup model names must be non-empty strings")
+
+        config = {
+            "runtime": "ollama",
+            "intent": {"ollama": assignments["intent"].strip()},
+            "planning": {"ollama": assignments["planning"].strip()},
+            "coding": {"ollama": assignments["coding"].strip()},
+            "analysis": {"ollama": assignments["analysis"].strip()},
+        }
+        self.system_config_path.parent.mkdir(parents=True, exist_ok=True)
+        self.system_config_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return self.get_models()
+
     def get_model_for_task(self, task_type: str) -> str:
         """Return the configured model identifier for the task type."""
         role = self._get_role_for_task(task_type)

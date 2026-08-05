@@ -71,7 +71,7 @@ The execution engine (`ai_core/core/execution_engine.py`) is the central coordin
 
 Agents are separated by responsibility and live in `ai_core/agents/`:
 
-- **Planner Agent** (`planner.py`) — decomposes natural-language requests into structured `PlanStep` objects. Uses LLM-based planning with a rule-based fallback for common commands.
+- **Planner Agent** (`planner.py`) — decomposes natural-language requests into structured `PlanStep` objects using the configured planning model.
 - **Executor Agent** (`executor.py`) — maps approved plan steps to concrete tool invocations.
 - **Coding Agent** (`coding.py`) — handles code generation and bounded code modifications. Uses retrieval-grounded context from the vector store to edit the correct files.
 - **Analysis Agent** (`analysis.py`) — runs environment diagnostics and explains errors.
@@ -91,7 +91,7 @@ The tool engine (`ai_core/tools/`) is the only way the system can mutate files, 
 
 The model layer (`ai_core/models/`) manages all LLM interactions:
 
-- **Orchestrator** (`orchestrator.py`) — classifies user input into task types (planning, coding, analysis, system) and selects the appropriate agent. Uses the orchestrator model with a keyword-based fallback.
+- **Orchestrator** (`orchestrator.py`) — classifies user input into task types (planning, coding, analysis, system) and selects the appropriate agent using the orchestrator model.
 - **Model Router** (`router.py`) — resolves a classification decision into a concrete `ModelSelection` specifying the provider, model name, and agent role.
 - **Model Manager** (`manager.py`) — manages model inventory, role assignments (intent, planning, coding, analysis), hardware detection, and runtime switching between Ollama and AirLLM.
 - **Ollama Client** (`ollama.py`) — HTTP client for the local Ollama REST API with streaming support.
@@ -137,7 +137,7 @@ The standard request flow is:
 3. The execution engine stores initial task state.
 4. The orchestrator classifies the input and selects the appropriate agent.
 5. The model router resolves the classification to a concrete model.
-6. The Planner Agent generates a structured plan (LLM-based or rule-based fallback).
+6. The Planner Agent generates a structured plan through the planning model.
 7. The execution engine checks for steps requiring approval.
 8. If approval is needed, the terminal displays the plan and collects the user's decision.
 9. The step runner walks the plan one step at a time.

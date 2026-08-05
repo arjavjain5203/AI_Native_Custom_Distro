@@ -136,7 +136,7 @@ The system design assumes failures are normal:
 - network-dependent actions can partially complete
 - Ollama may not be running
 
-The daemon fails safely and explicitly. A failed step stops dependent execution, records context, and returns a useful error. The Planner Agent includes rule-based fallback planning so basic commands work even without a running model.
+The daemon fails safely and explicitly. A failed step stops dependent execution, records context, and returns a useful error. Intent classification and planning require their configured models; model failures stop the task rather than producing hardcoded plans.
 
 ## Current Implementation Status
 

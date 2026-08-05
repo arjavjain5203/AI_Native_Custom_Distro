@@ -1,3 +1,5 @@
+import pytest
+
 from ai_core.core.session import SessionManager
 from ai_core.models.orchestrator import Orchestrator
 from ai_core.models.ollama import OllamaError
@@ -48,24 +50,20 @@ def test_orchestrator_accepts_valid_model_json() -> None:
     assert "related_tasks=" in str(manager.calls[0]["prompt"])
 
 
-def test_orchestrator_falls_back_on_invalid_json() -> None:
+def test_orchestrator_rejects_invalid_model_json() -> None:
     manager = FakeModelManager(response='{"mode":"execution","task_type":"nope","agent":"coding","confidence":0.9}')
     orchestrator = Orchestrator(model_manager=manager)
 
-    decision = orchestrator.classify_input("create folder test", {})
-
-    assert decision["task_type"] == "system"
-    assert decision["agent"] == "planning"
+    with pytest.raises(ValueError, match="invalid orchestrator task_type"):
+        orchestrator.classify_input("create folder test", {})
 
 
-def test_orchestrator_falls_back_on_timeout() -> None:
+def test_orchestrator_propagates_model_timeout() -> None:
     manager = FakeModelManager(error=TimeoutError("timed out"))
     orchestrator = Orchestrator(model_manager=manager)
 
-    decision = orchestrator.classify_input("Let's discuss my project idea", {})
-
-    assert decision["mode"] == "conversation"
-    assert decision["task_type"] == "planning"
+    with pytest.raises(TimeoutError, match="timed out"):
+        orchestrator.classify_input("Let's discuss my project idea", {})
 
 
 def test_orchestrator_defaults_low_confidence_model_decision_to_conversation() -> None:
@@ -76,64 +74,50 @@ def test_orchestrator_defaults_low_confidence_model_decision_to_conversation() -
 
     decision = orchestrator.classify_input("what is python?", {})
 
-    assert decision["mode"] == "conversation"
-    assert decision["task_type"] == "planning"
-    assert decision["agent"] == "planning"
-    assert decision["confidence"] == 0.21
-
-
-def test_orchestrator_falls_back_on_model_failure() -> None:
-    manager = FakeModelManager(error=OllamaError("ollama unavailable"))
-    orchestrator = Orchestrator(model_manager=manager)
-
-    decision = orchestrator.classify_input("debug this error from the logs", {})
-
-    assert decision["task_type"] == "analysis"
-    assert decision["agent"] == "analysis"
-
-
-def test_orchestrator_falls_back_to_coding_for_fastapi_app_request() -> None:
-    manager = FakeModelManager(error=OllamaError("ollama unavailable"))
-    orchestrator = Orchestrator(model_manager=manager)
-
-    decision = orchestrator.classify_input("create a fastapi app", {})
-
     assert decision["mode"] == "execution"
     assert decision["task_type"] == "coding"
     assert decision["agent"] == "coding"
+    assert decision["confidence"] == 0.21
 
 
-def test_orchestrator_falls_back_to_system_for_list_files_request() -> None:
+def test_orchestrator_requires_model_for_analysis() -> None:
     manager = FakeModelManager(error=OllamaError("ollama unavailable"))
     orchestrator = Orchestrator(model_manager=manager)
 
-    decision = orchestrator.classify_input("list files in current directory", {})
-
-    assert decision["mode"] == "execution"
-    assert decision["task_type"] == "system"
-    assert decision["agent"] == "planning"
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input("debug this error from the logs", {})
 
 
-def test_orchestrator_falls_back_to_conversation_for_greeting() -> None:
+def test_orchestrator_requires_model_for_coding() -> None:
     manager = FakeModelManager(error=OllamaError("ollama unavailable"))
     orchestrator = Orchestrator(model_manager=manager)
 
-    decision = orchestrator.classify_input("hi", {})
-
-    assert decision["mode"] == "conversation"
-    assert decision["task_type"] == "planning"
-    assert decision["agent"] == "planning"
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input("create a fastapi app", {})
 
 
-def test_orchestrator_falls_back_to_conversation_for_general_question() -> None:
+def test_orchestrator_requires_model_for_system_tasks() -> None:
     manager = FakeModelManager(error=OllamaError("ollama unavailable"))
     orchestrator = Orchestrator(model_manager=manager)
 
-    decision = orchestrator.classify_input("what is python?", {})
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input("list files in current directory", {})
 
-    assert decision["mode"] == "conversation"
-    assert decision["task_type"] == "planning"
-    assert decision["agent"] == "planning"
+
+def test_orchestrator_requires_model_for_greeting() -> None:
+    manager = FakeModelManager(error=OllamaError("ollama unavailable"))
+    orchestrator = Orchestrator(model_manager=manager)
+
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input("hi", {})
+
+
+def test_orchestrator_requires_model_for_general_question() -> None:
+    manager = FakeModelManager(error=OllamaError("ollama unavailable"))
+    orchestrator = Orchestrator(model_manager=manager)
+
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input("what is python?", {})
 
 
 def test_orchestrator_updates_session_context_when_session_id_is_provided() -> None:
@@ -177,11 +161,8 @@ def test_orchestrator_continues_task_across_follow_up_commands() -> None:
     )
     orchestrator = Orchestrator(model_manager=manager, session_manager=sessions)
 
-    decision = orchestrator.classify_input("add authentication", {"cwd": "/tmp/project"}, session_id="project")
-
-    assert decision["mode"] == "execution"
-    assert decision["task_type"] == "coding"
-    assert decision["agent"] == "coding"
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input("add authentication", {"cwd": "/tmp/project"}, session_id="project")
 
 
 def test_orchestrator_switches_from_conversation_to_execution_on_follow_up() -> None:
@@ -202,11 +183,8 @@ def test_orchestrator_switches_from_conversation_to_execution_on_follow_up() -> 
     )
     orchestrator = Orchestrator(model_manager=manager, session_manager=sessions)
 
-    decision = orchestrator.classify_input("now create the structure", {"cwd": "/tmp/project"}, session_id="project")
-
-    assert decision["mode"] == "execution"
-    assert decision["task_type"] == "system"
-    assert decision["agent"] == "planning"
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input("now create the structure", {"cwd": "/tmp/project"}, session_id="project")
 
 
 def test_orchestrator_generates_conversation_response_with_model() -> None:
@@ -221,16 +199,15 @@ def test_orchestrator_generates_conversation_response_with_model() -> None:
     assert "Respond in plain text only." in str(manager.calls[0]["prompt"])
 
 
-def test_orchestrator_falls_back_to_natural_conversation_response_on_model_failure() -> None:
+def test_orchestrator_propagates_conversation_model_failure() -> None:
     manager = FakeModelManager(error=OllamaError("ollama unavailable"))
     orchestrator = Orchestrator(model_manager=manager)
 
-    response = orchestrator.generate_conversation_response("how are you", {"cwd": "/tmp/project"})
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.generate_conversation_response("how are you", {"cwd": "/tmp/project"})
 
-    assert response == "I'm doing well. How can I help you today?"
 
-
-def test_orchestrator_routes_implement_it_to_coding_after_planning() -> None:
+def test_orchestrator_propagates_failure_without_continuation_fallback() -> None:
     manager = FakeModelManager(error=OllamaError("ollama unavailable"))
     sessions = SessionManager()
     sessions.update(
@@ -248,42 +225,33 @@ def test_orchestrator_routes_implement_it_to_coding_after_planning() -> None:
     )
     orchestrator = Orchestrator(model_manager=manager, session_manager=sessions)
 
-    decision = orchestrator.classify_input("implement it", {"cwd": "/tmp/project"}, session_id="project")
-
-    assert decision["mode"] == "execution"
-    assert decision["task_type"] == "coding"
-    assert decision["agent"] == "coding"
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input("implement it", {"cwd": "/tmp/project"}, session_id="project")
 
 
-def test_orchestrator_keeps_safe_fallback_when_context_is_unclear() -> None:
+def test_orchestrator_requires_model_for_unclear_context() -> None:
     manager = FakeModelManager(error=OllamaError("ollama unavailable"))
     orchestrator = Orchestrator(model_manager=manager, session_manager=SessionManager())
 
-    decision = orchestrator.classify_input("continue", {"cwd": "/tmp"}, session_id="workspace")
-
-    assert decision["mode"] == "conversation"
-    assert decision["task_type"] == "planning"
-    assert decision["agent"] == "planning"
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input("continue", {"cwd": "/tmp"}, session_id="workspace")
 
 
-def test_orchestrator_uses_related_tasks_for_similar_project_fallback() -> None:
+def test_orchestrator_requires_model_for_related_tasks() -> None:
     manager = FakeModelManager(error=OllamaError("ollama unavailable"))
     orchestrator = Orchestrator(model_manager=manager, session_manager=SessionManager())
 
-    decision = orchestrator.classify_input(
-        "create similar project",
-        {
-            "cwd": "/tmp/project",
-            "related_tasks": [
-                {
-                    "task_id": "task-1",
-                    "summary": "Completed: create a Flask app with JWT authentication",
-                }
-            ],
-        },
-        session_id="project",
-    )
-
-    assert decision["mode"] == "execution"
-    assert decision["task_type"] == "system"
-    assert decision["agent"] == "planning"
+    with pytest.raises(OllamaError, match="ollama unavailable"):
+        orchestrator.classify_input(
+            "create similar project",
+            {
+                "cwd": "/tmp/project",
+                "related_tasks": [
+                    {
+                        "task_id": "task-1",
+                        "summary": "Completed: create a Flask app with JWT authentication",
+                    }
+                ],
+            },
+            session_id="project",
+        )

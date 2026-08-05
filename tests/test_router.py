@@ -1,3 +1,5 @@
+import pytest
+
 from ai_core.models.router import ModelRouter
 
 
@@ -32,20 +34,6 @@ class FakeOrchestrator:
             raise self.error
         assert self.decision is not None
         return self.decision
-
-    def fallback_classification(
-        self,
-        user_input: str,
-        context: dict[str, object],
-        *,
-        session_id: str | None = None,
-    ) -> dict[str, object]:
-        return {
-            "mode": "execution",
-            "task_type": "system",
-            "agent": "planning",
-            "confidence": 0.82,
-        }
 
 
 def test_router_classifies_coding_tasks() -> None:
@@ -91,13 +79,11 @@ def test_router_classifies_analysis_and_system_tasks() -> None:
     assert analysis.role == "analysis"
 
 
-def test_router_falls_back_to_rule_classifier_when_orchestrator_fails() -> None:
+def test_router_propagates_orchestrator_failure() -> None:
     router = ModelRouter(
         model_manager=FakeModelManager(),  # type: ignore[arg-type]
         orchestrator=FakeOrchestrator(error=RuntimeError("orchestrator unavailable")),  # type: ignore[arg-type]
     )
 
-    system = router.route("install package docker", {})
-
-    assert system.task_type == "system"
-    assert system.role == "planning"
+    with pytest.raises(RuntimeError, match="orchestrator unavailable"):
+        router.route("install package docker", {})

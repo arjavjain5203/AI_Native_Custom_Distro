@@ -53,7 +53,9 @@ The model routing pipeline (`ai_core/models/router.py`) works as follows:
 2. The **Model Router** resolves the classification to a concrete `ModelSelection`
 3. The **Model Manager** provides the runtime and model name for the selected role
 
-The Orchestrator includes a keyword-based fallback classifier that works even when Ollama is unavailable, ensuring basic functionality without a running model.
+The Orchestrator requires the configured model for classification. If Ollama or
+the selected model is unavailable, the error is returned to the caller and no
+keyword-based classification is attempted.
 
 ## Orchestrator
 
@@ -89,10 +91,13 @@ Model configuration is managed through:
 
 Models are not bundled in the ISO. During setup or first boot:
 
-1. Hardware is detected (RAM, CPU, disk space)
-2. Model profiles recommend suitable models for each role
-3. The user can accept defaults or override them
-4. Models are downloaded through Ollama after confirmation
+1. **Hardware Detection**: RAM, CPU cores, and disk space are inspected automatically.
+2. **Model Recommendations**: Hardware profiles (`model_profiles.py`) determine the hardware-recommended model bundle.
+3. **Interactive TUI Selection**: The setup flow invokes the standard `render_tui_selector` component (`ai_core/cli/tui.py`), presenting an interactive menu to the user:
+   - **Recommended Bundle (Default)**: Suggested bundle tuned for system RAM.
+   - **Alternative Bundles**: Pre-configured profile bundles (e.g. low-end, mid-range, high-end).
+   - **Custom Model Selection**: Per-role selection (`intent`, `planning`, `coding`, `analysis`) from the complete list of supported Ollama models.
+4. **Configuration & Download**: Selected role assignments are written to system/user model configuration, and background downloading begins through Ollama.
 
 ## Failure Modes
 
@@ -104,7 +109,11 @@ Common model-related failures include:
 - User-selected model unsuitable for the task
 - Network unavailable for model download
 
-The daemon surfaces these conditions clearly and provides corrective actions. The Planner Agent includes rule-based fallback planning so basic commands continue to work without a running model.
+The daemon surfaces these conditions clearly and provides corrective actions:
+
+- **Background Download Retry Policy**: Transient network failures during model downloads trigger automatic exponential backoff retries (0s, 30s, 120s).
+- **Failure State (`ModelState.FAILED`)**: If all background retries fail while offline, the model transitions to `ModelState.FAILED` to avoid CPU/network thrashing.
+- **Interactive TUI Recovery Prompt**: When a user executes an `ai-os` CLI command while a required model is in `FAILED` state, an interactive TUI prompt presents a selector asking whether to restart/retry model downloading. This selector uses a standard, reusable `prompt_toolkit` terminal selector component designed as the default pattern for all interactive CLI choices across `ai-os`. If accepted (`[Yes]`), the download is re-queued in the background (`POST /models/downloads`) and the task is retried. If declined (`[No]`), the original model failure is returned; no deterministic planner or classifier fallback is enabled.
 
 ## Boundaries
 
@@ -116,3 +125,16 @@ The platform does not attempt to:
 - maintain many simultaneously loaded large models
 
 The focus is stable local execution with configurable model roles.
+
+## CLI Model Download Progress
+
+Use `ai-os --model-progress` to display the current download percentage and
+lifecycle state for each configured model role. Add `--json` for scripting:
+
+```bash
+ai-os --model-progress
+ai-os --model-progress --json
+```
+
+The command reads the daemon's existing `/models` lifecycle data. Installed
+models report `100%`; models without reported download progress report `0%`.

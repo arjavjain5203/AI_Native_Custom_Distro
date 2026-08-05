@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from ai_core.agents import AnalysisAgent, CodingAgent, ExecutorAgent, PlannerAgent
 from ai_core.core.approvals import ApprovalStore
 from ai_core.core.execution_engine import ExecutionEngine
+from ai_core.core.permission_manager import PermissionManager
 from ai_core.core.rollback import RollbackManager
 from ai_core.core.session import SessionManager
 from ai_core.core.types import ExecutionOutcome, PlanStep
@@ -110,6 +111,12 @@ class ModelRoleUpdateRequest(BaseModel):
     model_name: str = Field(..., min_length=1)
 
 
+class ModelSetupRequest(BaseModel):
+    """Complete system model setup payload."""
+
+    roles: dict[str, str]
+
+
 class ModelDownloadRequest(BaseModel):
     """Background model download request payload."""
 
@@ -140,6 +147,7 @@ def create_app(
     tool_registry: ToolRegistry | None = None,
     execution_engine: ExecutionEngine | None = None,
     download_manager: ModelDownloadManager | None = None,
+    permission_manager: PermissionManager | None = None,
 ) -> FastAPI:
     """Create the daemon application."""
     model_manager = model_manager or getattr(planner, "model_manager", None) or ModelManager()
@@ -179,6 +187,7 @@ def create_app(
         tool_registry=tool_registry,
         model_manager=model_manager,
         download_manager=download_manager,
+        permission_manager=permission_manager,
     )
 
     @asynccontextmanager
@@ -243,7 +252,13 @@ def create_app(
         if not cwd_path.exists():
             raise HTTPException(status_code=400, detail=f"cwd does not exist: {cwd_path}")
         try:
-            return to_task_response(execution_engine.run_task(payload.command, {"cwd": str(cwd_path)}))
+            context: dict[str, Any] = {"cwd": str(cwd_path)}
+            return to_task_response(
+                execution_engine.run_task(
+                    payload.command,
+                    context,
+                )
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -310,6 +325,16 @@ def create_app(
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/models/setup", response_model=dict[str, Any])
+    async def setup_models(payload: ModelSetupRequest) -> dict[str, Any]:
+        try:
+            response = model_manager.configure_system_models(payload.roles)
+            response["queued_roles"] = download_manager.ensure_configured_bundle_queued(clear_failed=True)
+            response["message"] = "Model configuration saved. Downloading configured models in background."
+            return response
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.get("/approvals/{approval_id}", response_model=dict[str, Any])
     async def get_approval(approval_id: str) -> dict[str, Any]:
         pending = approval_store.get(approval_id)
@@ -333,4 +358,4 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(permission_manager=PermissionManager())

@@ -285,7 +285,7 @@ The project has **12 test files** covering all major subsystems:
 |---------|-----------|
 | **Plan → Approve → Execute** | Planner produces steps, approval gates risky ones, executor/coding/analysis agents execute |
 | **Role-based dispatch** | `PlanStep.role` determines which agent handles each step |
-| **LLM with deterministic fallback** | Orchestrator, Planner, and Router all have regex-based fallbacks if LLM fails |
+| **Model-required routing and planning** | Orchestrator, Planner, and Router propagate model failures instead of using regex-based fallbacks |
 | **RAG (Retrieval-Augmented Generation)** | CodingAgent indexes repo, retrieves relevant chunks, injects into LLM prompt |
 | **Hardware-aware routing** | ModelManager auto-selects Ollama vs AirLLM based on available RAM |
 | **Config cascade** | System → User → Env vars → Defaults for model configuration |

@@ -8,6 +8,7 @@ from typing import Any
 from ai_core.agents import AnalysisAgent, CodingAgent, ExecutorAgent
 from ai_core.core.approvals import ApprovalStore
 from ai_core.core.file_verifier import is_filesystem_mutating_tool, resolve_tool_targets, snapshot_paths, verify_path_mutations
+from ai_core.core.permission_manager import PermissionManager
 from ai_core.core.rollback import RollbackManager
 from ai_core.core.types import ExecutionState, PlanStep, StepRunResult
 from ai_core.memory.store import TaskHistoryStore
@@ -27,6 +28,7 @@ class StepRunner:
         history_store: TaskHistoryStore,
         rollback_manager: RollbackManager,
         tool_registry: ToolRegistry | None = None,
+        permission_manager: PermissionManager | None = None,
         max_retries: int = 2,
     ) -> None:
         self.executor = executor
@@ -36,9 +38,10 @@ class StepRunner:
         self.history_store = history_store
         self.rollback_manager = rollback_manager
         self.tool_registry = tool_registry or build_tool_registry()
+        self.permission_manager = permission_manager
         self.max_retries = max_retries
 
-    def run(self, state: ExecutionState, step: PlanStep) -> StepRunResult:
+    def run(self, state: ExecutionState, step: PlanStep, *, skip_approval: bool = False) -> StepRunResult:
         """Execute one step using the current execution state."""
         step_index = state.step_index
         tool_definition: ToolDefinition | None = None
@@ -54,7 +57,7 @@ class StepRunner:
                     attempt=0,
                 )
 
-        if step.requires_approval:
+        if step.requires_approval and not skip_approval:
             approval = self.approval_store.create(state=state)
             self.history_store.record_execution_log(
                 task_id=state.task_id,
@@ -236,7 +239,20 @@ class StepRunner:
         tool_definition = self.tool_registry.require(step.tool_name)
         self.tool_registry.validate_args(step.tool_name, step.args)
 
-        if tool_definition.requires_approval:
+        if self.permission_manager is not None:
+            policy = self.permission_manager.check_permission(
+                tool_definition.name, tool_definition.category,
+            )
+            if policy == "deny":
+                raise ToolRegistryError(
+                    f"tool '{tool_definition.name}' is denied by permission policy"
+                )
+            if policy == "prompt":
+                step.requires_approval = True
+                if not step.approval_category:
+                    step.approval_category = tool_definition.category
+            # policy == "allow" → no approval needed, leave requires_approval as-is (False)
+        elif tool_definition.requires_approval:
             step.requires_approval = True
             if not step.approval_category:
                 step.approval_category = tool_definition.category

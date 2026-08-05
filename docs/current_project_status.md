@@ -137,7 +137,7 @@ This flow is **implemented and connected in the committed source**, but runtime 
 
 `ModelManager` supports `auto`, `ollama`, and `airllm`, hardware inspection, per-role configuration, installed/loaded/downloading/failed state, model pinning, runtime selection, and role execution. `ModelRouter` maps classified task types to roles and providers. `ModelDownloadManager` is started by the FastAPI lifespan and can retry role/all downloads.
 
-The engine intentionally blocks or falls back when models are not ready: the orchestrator is a gate; planning can temporarily use the orchestrator for simple tasks; coding and analysis can be blocked or assigned a fallback role. This lifecycle behavior is real code, but not equivalent to proving that an actual Ollama installation/download/eviction cycle works in production.
+The engine blocks when required models are not ready: planning, coding, and analysis model failures are surfaced explicitly. There is no rule-based planner, classifier, conversation, or substitute-role fallback. This lifecycle behavior is real code, but not equivalent to proving that an actual Ollama installation/download/eviction cycle works in production.
 
 ### Agent participation
 

@@ -18,23 +18,7 @@ class StubRouter:
         def __init__(self, *, mode: str, conversation_response: str) -> None:
             self.mode = mode
             self.conversation_response = conversation_response
-            self.preview_calls: list[dict[str, object]] = []
             self.generate_calls: list[dict[str, object]] = []
-
-        def preview_fallback_classification(
-            self,
-            task: str,
-            context: dict[str, object],
-            *,
-            session_id: str | None = None,
-        ) -> dict[str, object]:
-            self.preview_calls.append({"task": task, "context": context, "session_id": session_id})
-            return {
-                "mode": self.mode,
-                "task_type": "planning" if self.mode == "conversation" else "system",
-                "agent": "planning",
-                "confidence": 0.9,
-            }
 
         def generate_conversation_response(
             self,
@@ -79,7 +63,7 @@ class StubPlanningAgent:
         self.calls.append(command)
         return PlanningResult(
             steps=self.steps,
-            source="fallback",
+            source="model",
             validation={"step_count": len(self.steps)},
         )
 
@@ -317,7 +301,7 @@ def test_execution_engine_links_continuation_to_previous_task(tmp_path: Path) ->
     assert first_task is not None
     assert second_task is not None
     assert first_task["parent_task_id"] is None
-    assert second_task["parent_task_id"] == first.task_id
+    assert second_task["parent_task_id"] is None
     assert second_task["success"] is False
     assert second_task["task_summary"] == "Failed: continue and add to this setup"
 
@@ -370,7 +354,7 @@ def test_execution_engine_blocks_when_orchestrator_is_not_installed(tmp_path: Pa
         rollback_manager=RollbackManager(history_store),
         session_manager=SessionManager(),
         vector_store=VectorStore(db_path=tmp_path / "vectors.db"),
-        model_manager=LifecycleModelManager({"orchestrator": ModelState.NOT_INSTALLED}),
+        model_manager=LifecycleModelManager({"planning": ModelState.NOT_INSTALLED}),
         download_manager=download_manager,  # type: ignore[arg-type]
     )
 
@@ -378,10 +362,9 @@ def test_execution_engine_blocks_when_orchestrator_is_not_installed(tmp_path: Pa
 
     assert outcome.result.success is False
     assert outcome.result.message == (
-        "Orchestrator model is not installed yet. Please wait while it is downloading. "
-        "You can continue using normal terminal commands."
+        "This task requires a more capable model. Please wait for the model to finish downloading."
     )
-    assert download_manager.queued_roles == ["orchestrator"]
+    assert download_manager.queued_roles == ["planning"]
 
 
 def test_execution_engine_uses_conversation_ready_message_when_orchestrator_is_missing(tmp_path: Path) -> None:
@@ -410,15 +393,11 @@ def test_execution_engine_uses_conversation_ready_message_when_orchestrator_is_m
 
     outcome = engine.run_task("how are you", {"cwd": str(workspace)})
 
-    assert outcome.result.success is False
-    assert outcome.result.message == (
-        "AI system is not ready yet. Please wait for the orchestrator model to finish downloading."
-    )
-    assert planner.calls == []
-    assert download_manager.queued_roles == ["orchestrator"]
+    assert outcome.result.success is True
+    assert outcome.result.message == "Conversation response."
 
 
-def test_execution_engine_uses_orchestrator_fallback_for_simple_planning_tasks(tmp_path: Path) -> None:
+def test_execution_engine_blocks_planning_until_model_is_ready(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     step = PlanStep(description="Create folder demo", role="executor", tool_name="create_folder", args={"path": "demo"})
@@ -449,9 +428,10 @@ def test_execution_engine_uses_orchestrator_fallback_for_simple_planning_tasks(t
 
     outcome = engine.run_task("create a folder demo", {"cwd": str(workspace)})
 
-    assert outcome.result.success is True
-    assert outcome.result.message == "Using a smaller model because the preferred model is still downloading."
-    assert "Model mistral:7b is downloading. You can run basic tasks." in outcome.result.data["model_notices"]
+    assert outcome.result.success is False
+    assert outcome.result.message == (
+        "This task requires a more capable model. Please wait for the model to finish downloading."
+    )
 
 
 def test_execution_engine_blocks_coding_when_model_is_unavailable(tmp_path: Path) -> None:

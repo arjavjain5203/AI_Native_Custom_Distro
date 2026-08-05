@@ -55,10 +55,7 @@ class ModelRouter:
         *,
         session_id: str | None = None,
     ) -> dict[str, Any]:
-        try:
-            decision = self.orchestrator.classify_input(task, context, session_id=session_id)
-        except Exception:
-            decision = self.orchestrator.fallback_classification(task, context, session_id=session_id)
+        decision = self.orchestrator.classify_input(task, context, session_id=session_id)
         return self._normalize_decision(decision)
 
     @staticmethod

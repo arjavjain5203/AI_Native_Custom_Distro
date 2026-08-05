@@ -20,8 +20,8 @@ class TestPlannerAgent:
         with pytest.raises(ValueError, match="cannot be empty"):
             planner.plan("")
 
-    def test_planner_fallback_create_folder(self) -> None:
-        """A 'create folder' command should produce a fallback plan."""
+    def test_planner_propagates_model_failure(self) -> None:
+        """Planning must fail explicitly when model inference fails."""
         from ai_core.agents.planner import PlannerAgent
         from ai_core.models.manager import ModelManagerError
 
@@ -29,70 +29,8 @@ class TestPlannerAgent:
         mock_manager.run_role_model.side_effect = ModelManagerError("no model")
         planner = PlannerAgent(model_manager=mock_manager)
 
-        steps = planner.plan("create folder test_dir")
-        assert len(steps) == 1
-        assert steps[0].tool_name == "create_folder"
-        assert steps[0].args["path"] == "test_dir"
-
-    def test_planner_fallback_git_init(self) -> None:
-        """A 'git init' command should produce a fallback plan."""
-        from ai_core.agents.planner import PlannerAgent
-        from ai_core.models.manager import ModelManagerError
-
-        mock_manager = MagicMock()
-        mock_manager.run_role_model.side_effect = ModelManagerError("no model")
-        planner = PlannerAgent(model_manager=mock_manager)
-
-        steps = planner.plan("git init")
-        assert len(steps) == 1
-        assert steps[0].tool_name == "git_init"
-
-    def test_planner_fallback_list_files(self) -> None:
-        """A 'list files in current directory' command should produce a fallback plan."""
-        from ai_core.agents.planner import PlannerAgent
-        from ai_core.models.manager import ModelManagerError
-
-        mock_manager = MagicMock()
-        mock_manager.run_role_model.side_effect = ModelManagerError("no model")
-        planner = PlannerAgent(model_manager=mock_manager)
-
-        steps = planner.plan("list files in current directory")
-        assert len(steps) == 1
-        assert steps[0].tool_name == "list_files"
-
-    def test_planner_fallback_read_file(self) -> None:
-        """A 'read file' command should produce a fallback plan."""
-        from ai_core.agents.planner import PlannerAgent
-        from ai_core.models.manager import ModelManagerError
-
-        mock_manager = MagicMock()
-        mock_manager.run_role_model.side_effect = ModelManagerError("no model")
-        planner = PlannerAgent(model_manager=mock_manager)
-
-        steps = planner.plan("read file main.py")
-        assert len(steps) == 1
-        assert steps[0].tool_name == "read_file"
-        assert steps[0].args["path"] == "main.py"
-
-    def test_planner_fallback_push_to_github(self) -> None:
-        """A 'push to github' command should produce the secure git/GitHub workflow."""
-        from ai_core.agents.planner import PlannerAgent
-        from ai_core.models.manager import ModelManagerError
-
-        mock_manager = MagicMock()
-        mock_manager.run_role_model.side_effect = ModelManagerError("no model")
-        planner = PlannerAgent(model_manager=mock_manager)
-
-        steps = planner.plan("push to github")
-        assert [step.tool_name for step in steps] == [
-            "git_init",
-            "create_repository",
-            "git_commit",
-            "push_changes",
-        ]
-        assert steps[1].requires_approval is True
-        assert steps[3].requires_approval is True
-        assert steps[2].args["message"] == "AI OS automated commit"
+        with pytest.raises(ModelManagerError, match="no model"):
+            planner.plan("create folder test_dir")
 
 
 class TestExecutorAgent:

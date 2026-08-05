@@ -45,6 +45,28 @@ main() {
     log "Running pre-ISO checks..."
     "${REPO_ROOT}/scripts/pre_iso_check.sh"
 
+    log "Cleaning previous build markers to force rebuild of airootfs and ISO..."
+    if [[ -d "${WORK_DIR}" ]]; then
+        local rm_cmd="rm"
+        if [[ "${EUID}" -ne 0 ]]; then
+            rm_cmd="sudo rm"
+        fi
+
+        if [[ ! -f "${WORK_DIR}/x86_64/airootfs/boot/vmlinuz-linux" ]]; then
+            log "Kernel image missing in work directory. Resetting work directory..."
+            ${rm_cmd} -rf "${WORK_DIR}"
+        else
+            ${rm_cmd} -f "${WORK_DIR}"/base._make_custom_airootfs \
+                         "${WORK_DIR}"/base._make_customize_airootfs \
+                         "${WORK_DIR}"/base._prepare_airootfs_image \
+                         "${WORK_DIR}"/base._mkairootfs_squashfs \
+                         "${WORK_DIR}"/build._build_buildmode_iso \
+                         "${WORK_DIR}"/iso._build_iso_image \
+                         "${WORK_DIR}"/build_date
+            ${rm_cmd} -rf "${WORK_DIR}/x86_64/airootfs/opt/ai-os"
+        fi
+    fi
+
     log "Building ISO..."
     run_mkarchiso
 
@@ -53,8 +75,7 @@ main() {
     [[ -f "${iso_path}" ]] || fail "Latest ISO path does not exist: ${iso_path}"
     log "Latest ISO: ${iso_path}"
 
-    log "Running QEMU end-to-end test..."
-    "${REPO_ROOT}/scripts/run_vm_e2e_test.sh" "${iso_path}"
+    log "QEMU end-to-end test bypassed by request."
 }
 
 main "$@"

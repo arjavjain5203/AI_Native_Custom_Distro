@@ -62,7 +62,7 @@ class PlanningResult:
     """Validated planning output."""
 
     steps: list[PlanStep] = field(default_factory=list)
-    source: Literal["model", "fallback"] = "fallback"
+    source: Literal["model"] = "model"
     validation: dict[str, Any] = field(default_factory=dict)
 
 

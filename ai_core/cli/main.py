@@ -11,6 +11,8 @@ from typing import Any
 from urllib import error, request
 
 from ai_core.core.config import API_BASE_URL
+from ai_core.cli.tui import render_tui_selector
+from ai_core.cli.model_setup import setup_models
 
 
 class CliError(RuntimeError):
@@ -20,6 +22,7 @@ class CliError(RuntimeError):
 DEFAULT_HTTP_TIMEOUT_SECONDS = float(os.environ.get("AI_OS_HTTP_TIMEOUT_SECONDS", "60"))
 DEFAULT_TASK_TIMEOUT_SECONDS = float(os.environ.get("AI_OS_TASK_TIMEOUT_SECONDS", "300"))
 GREETING_TOKENS = {"hi", "hello", "hey", "hii", "yo"}
+MODEL_PROGRESS_ROLES = ("intent", "planning", "coding", "analysis")
 
 
 def _build_url(base_url: str, path: str) -> str:
@@ -86,10 +89,14 @@ def list_tasks(base_url: str, limit: int) -> list[dict[str, Any]]:
     return response
 
 
-def submit_task(command: str, base_url: str) -> dict[str, Any]:
+def submit_task(
+    command: str,
+    base_url: str,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"command": command, "cwd": os.getcwd()}
     return _http_post_json(
         _build_url(base_url, "/task"),
-        {"command": command, "cwd": os.getcwd()},
+        payload,
         timeout_seconds=DEFAULT_TASK_TIMEOUT_SECONDS,
     )
 
@@ -106,6 +113,48 @@ def get_models(base_url: str) -> dict[str, Any]:
     return _http_get_json(_build_url(base_url, "/models"))
 
 
+def get_model_progress(base_url: str) -> dict[str, Any]:
+    """Return normalized model download progress for each public role."""
+    response = get_models(base_url)
+    models: list[dict[str, Any]] = []
+    for role in MODEL_PROGRESS_ROLES:
+        role_payload = response.get(role, {})
+        if not isinstance(role_payload, dict):
+            role_payload = {}
+        state = str(role_payload.get("state", "NOT_INSTALLED")).upper()
+        progress = role_payload.get("progress")
+        if not isinstance(progress, dict):
+            progress = {}
+        raw_percent = progress.get("percent")
+        if isinstance(raw_percent, (int, float)):
+            percent = max(0.0, min(100.0, float(raw_percent)))
+        elif state == "INSTALLED":
+            percent = 100.0
+        else:
+            percent = 0.0
+        models.append(
+            {
+                "role": role,
+                "model": role_payload.get("model_name"),
+                "state": state,
+                "percent": percent,
+                "progress": progress,
+            }
+        )
+    return {"models": models}
+
+
+def _format_model_progress(progress_payload: dict[str, Any]) -> str:
+    lines = ["Model Download Progress"]
+    for item in progress_payload.get("models", []):
+        model_name = str(item.get("model") or "-")
+        lines.append(
+            f"{str(item.get('role', '-')):<10} {model_name:<24} "
+            f"{str(item.get('state', 'UNKNOWN')):<14} {float(item.get('percent', 0.0)):6.2f}%"
+        )
+    return "\n".join(lines)
+
+
 def set_model_role(role: str, runtime: str, model_name: str, base_url: str) -> dict[str, Any]:
     return _http_post_json(
         _build_url(base_url, "/models/roles"),
@@ -118,6 +167,10 @@ def retry_model_downloads(role: str | None, base_url: str) -> dict[str, Any]:
     if role is not None:
         payload["role"] = role
     return _http_post_json(_build_url(base_url, "/models/downloads"), payload)
+
+
+def configure_models(assignments: dict[str, str], base_url: str) -> dict[str, Any]:
+    return _http_post_json(_build_url(base_url, "/models/setup"), {"roles": assignments})
 
 
 def submit_approval(approval_id: str, token: str, decision: str, base_url: str) -> dict[str, Any]:
@@ -252,17 +305,64 @@ def _resolve_approval_if_needed(response: dict[str, Any], base_url: str) -> dict
         if not approval_id or not token:
             raise CliError("daemon returned a pending approval response without approval metadata")
 
-        try:
-            answer = input(f"{prompt} [y/N]: ").strip().lower()
-        except EOFError:
-            answer = "n"
-        except KeyboardInterrupt:
-            print()
-            answer = "n"
-
-        decision = "approve" if answer in {"y", "yes"} else "deny"
+        decision = render_tui_selector(
+            title="Approval Required",
+            message=prompt,
+            options=[
+                ("approve", "[Yes] Approve this action"),
+                ("deny", "[No] Deny this action"),
+            ],
+            default_value="deny",
+        )
         current = submit_approval(approval_id, token, decision, base_url)
     return current
+
+
+MODEL_DOWNLOAD_FAILURE_MESSAGE = "Required model failed to install. Please retry installation."
+MODEL_DOWNLOAD_RETRY_TITLE = "Model Download Failure"
+MODEL_DOWNLOAD_RETRY_MESSAGE = (
+    "Model download previously failed due to network interruption. "
+    "Would you like to restart downloading the model bundle in the background now?"
+)
+
+
+def _is_model_download_failure(response: dict[str, Any]) -> bool:
+    result = response.get("result")
+    if isinstance(result, dict) and str(result.get("model_state", "")).upper() == "FAILED":
+        return True
+    if response.get("message") == MODEL_DOWNLOAD_FAILURE_MESSAGE:
+        return True
+    if isinstance(result, dict):
+        errors = result.get("errors", [])
+        if isinstance(errors, list):
+            return any(
+                isinstance(error_entry, dict)
+                and error_entry.get("message") == MODEL_DOWNLOAD_FAILURE_MESSAGE
+                for error_entry in errors
+            )
+    return False
+
+
+def _submit_task_with_model_recovery(command: str, base_url: str) -> dict[str, Any]:
+    response = submit_task(command, base_url)
+    if not _is_model_download_failure(response):
+        return _resolve_approval_if_needed(response, base_url)
+
+    choice = render_tui_selector(
+        title=MODEL_DOWNLOAD_RETRY_TITLE,
+        message=MODEL_DOWNLOAD_RETRY_MESSAGE,
+        options=[
+            ("yes", "[Yes] Restart Model Download in Background"),
+            ("no", "[No]  Continue with Rule-Based Fallback"),
+        ],
+        default_value="no",
+    )
+    if choice == "yes":
+        retry_model_downloads("all", base_url)
+        print("[✓] Model downloads resumed in background. You can run basic tasks while it downloads.")
+        return _resolve_approval_if_needed(submit_task(command, base_url), base_url)
+
+    return response
 
 
 def _interactive_loop(base_url: str) -> int:
@@ -306,6 +406,8 @@ def _dispatch_command(tokens: list[str], base_url: str) -> Any:
     if tokens[0] == "models":
         if len(tokens) == 1 or tokens[1] == "list":
             return get_models(base_url)
+        if len(tokens) == 2 and tokens[1] == "setup":
+            return setup_models(base_url, configure_models=configure_models)
         if len(tokens) == 2 and tokens[1] == "retry":
             return retry_model_downloads("all", base_url)
         if len(tokens) == 3 and tokens[1] == "retry":
@@ -328,8 +430,7 @@ def _dispatch_command(tokens: list[str], base_url: str) -> Any:
             return rollback_task(tokens[1], step_index, base_url)
         raise CliError("usage is 'ai-os rollback [list|<task_id> <step_index>]'")
 
-    task_response = submit_task(" ".join(tokens), base_url)
-    return _resolve_approval_if_needed(task_response, base_url)
+    return _submit_task_with_model_recovery(" ".join(tokens), base_url)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -337,6 +438,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("command", nargs="*", help="Optional command to run.")
     parser.add_argument("--base-url", default=API_BASE_URL, help=f"Daemon base URL. Default: {API_BASE_URL}")
     parser.add_argument("--health", action="store_true", help="Check daemon health and exit.")
+    parser.add_argument("--model-progress", action="store_true", help="Show model download progress and exit.")
+    parser.add_argument("--json", action="store_true", help="Use JSON output with --model-progress.")
     parser.add_argument("--task-id", help="Fetch a previously stored task by ID and exit.")
     parser.add_argument("--history", type=int, metavar="LIMIT", help="Show recent task history and exit.")
     return parser
@@ -346,9 +449,24 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.json and not args.model_progress:
+        parser.error("--json requires --model-progress")
+
     if args.health:
         try:
             _print_json(get_health(args.base_url))
+            return 0
+        except CliError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
+    if args.model_progress:
+        try:
+            progress = get_model_progress(args.base_url)
+            if args.json:
+                _print_json(progress)
+            else:
+                print(_format_model_progress(progress))
             return 0
         except CliError as exc:
             print(f"Error: {exc}", file=sys.stderr)
