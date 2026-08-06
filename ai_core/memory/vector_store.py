@@ -5,9 +5,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sqlite3
+import time
 from typing import Any, Callable
 
 from ai_core.memory.embeddings import EmbeddingProvider
+from ai_core.memory.repository_validator import (
+    RepositoryValidator,
+    RepositoryRejection,
+)
 
 try:
     import faiss  # type: ignore
@@ -21,15 +26,62 @@ SUPPORTED_EXTENSIONS = {".py", ".md", ".txt", ".toml", ".yaml", ".yml", ".json"}
 class VectorStore:
     """Persist and search repository chunks."""
 
-    def __init__(self, db_path: str | Path = "ai_core_vectors.db", embedding_provider: EmbeddingProvider | None = None) -> None:
+    def __init__(
+        self,
+        db_path: str | Path = "ai_core_vectors.db",
+        embedding_provider: EmbeddingProvider | None = None,
+        validator: RepositoryValidator | None = None,
+        validate_on_index: bool = True,
+    ) -> None:
         self.db_path = Path(db_path).expanduser().resolve()
         self.embedding_provider = embedding_provider or EmbeddingProvider()
+        self.validator = validator or RepositoryValidator()
+        self.validate_on_index = validate_on_index
         self._initialize()
 
-    def index_repository(self, repo_path: str | Path) -> int:
+    def index_repository(self, repo_path: str | Path, chunk_size: int = 50, force: bool = False) -> int:
+        """
+        Index repository with freshness checks.
+        
+        Args:
+            repo_path: Path to repository
+            chunk_size: Lines per chunk
+            force: If True, re-index all files regardless of freshness
+            
+        Returns:
+            Number of chunks indexed
+            
+        Raises:
+            RepositoryRejection: If repository fails validation
+        """
         repo_root = Path(repo_path).expanduser().resolve()
-        chunks = list(self._iter_chunks(repo_root))
+        
+        # Validate repository before indexing
+        if self.validate_on_index:
+            validation_result = self.validator.validate(repo_root)
+            if not validation_result.valid:
+                raise RepositoryRejection(validation_result)
+        
+        if force:
+            # Force full re-index
+            return self._index_all_files(repo_root, chunk_size)
+        
+        # Get stale files that need re-indexing
+        stale_files = self._get_stale_files(repo_root)
+        
+        if not stale_files:
+            # Nothing to re-index
+            return 0
+        
+        # Re-index only stale files
+        return self._index_files(repo_root, stale_files, chunk_size)
+
+    def _index_all_files(self, repo_root: Path, chunk_size: int) -> int:
+        """Index all files in repository (full re-index)."""
+        chunks = list(self._iter_chunks(repo_root, chunk_size))
         embeddings = self.embedding_provider.embed_texts([chunk["content"] for chunk in chunks])
+
+        indexed_at = time.time()
 
         with self._connect() as connection:
             connection.execute("DELETE FROM indexed_chunks WHERE repo_path = ?", (str(repo_root),))
@@ -37,9 +89,9 @@ class VectorStore:
                 connection.execute(
                     """
                     INSERT INTO indexed_chunks
-                        (repo_path, file_path, chunk_id, content, embedding_json)
+                        (repo_path, file_path, chunk_id, content, embedding_json, start_line, end_line, indexed_at)
                     VALUES
-                        (?, ?, ?, ?, ?)
+                        (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(repo_root),
@@ -47,6 +99,50 @@ class VectorStore:
                         chunk["chunk_id"],
                         chunk["content"],
                         json.dumps(embedding),
+                        chunk["start_line"],
+                        chunk["end_line"],
+                        indexed_at,
+                    ),
+                )
+            connection.commit()
+        return len(chunks)
+
+    def _index_files(self, repo_root: Path, file_paths: set[str], chunk_size: int) -> int:
+        """Index specific files in repository (incremental re-index)."""
+        chunks = list(self._iter_chunks(repo_root, chunk_size, only_files=file_paths))
+        
+        if not chunks:
+            return 0
+            
+        embeddings = self.embedding_provider.embed_texts([chunk["content"] for chunk in chunks])
+        indexed_at = time.time()
+
+        with self._connect() as connection:
+            # Delete old chunks for these files
+            for file_path in file_paths:
+                connection.execute(
+                    "DELETE FROM indexed_chunks WHERE repo_path = ? AND file_path = ?",
+                    (str(repo_root), file_path)
+                )
+            
+            # Insert new chunks
+            for chunk, embedding in zip(chunks, embeddings):
+                connection.execute(
+                    """
+                    INSERT INTO indexed_chunks
+                        (repo_path, file_path, chunk_id, content, embedding_json, start_line, end_line, indexed_at)
+                    VALUES
+                        (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(repo_root),
+                        chunk["file_path"],
+                        chunk["chunk_id"],
+                        chunk["content"],
+                        json.dumps(embedding),
+                        chunk["start_line"],
+                        chunk["end_line"],
+                        indexed_at,
                     ),
                 )
             connection.commit()
@@ -59,7 +155,7 @@ class VectorStore:
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT file_path, chunk_id, content, embedding_json
+                SELECT file_path, chunk_id, content, embedding_json, start_line, end_line
                 FROM indexed_chunks
                 WHERE repo_path = ?
                 """,
@@ -78,6 +174,8 @@ class VectorStore:
                     "file_path": row["file_path"],
                     "chunk_id": row["chunk_id"],
                     "content": row["content"],
+                    "start_line": row["start_line"],
+                    "end_line": row["end_line"],
                     "score": score,
                 },
             )
@@ -91,6 +189,8 @@ class VectorStore:
                     "file_path": row["file_path"],
                     "chunk_id": row["chunk_id"],
                     "content": row["content"],
+                    "start_line": row["start_line"],
+                    "end_line": row["end_line"],
                     "score": score,
                 }
             )
@@ -201,6 +301,9 @@ class VectorStore:
                     chunk_id TEXT NOT NULL,
                     content TEXT NOT NULL,
                     embedding_json TEXT NOT NULL,
+                    start_line INTEGER NOT NULL,
+                    end_line INTEGER NOT NULL,
+                    indexed_at REAL NOT NULL,
                     PRIMARY KEY (repo_path, file_path, chunk_id)
                 )
                 """
@@ -222,20 +325,164 @@ class VectorStore:
         connection.row_factory = sqlite3.Row
         return connection
 
-    def _iter_chunks(self, repo_root: Path) -> list[dict[str, str]]:
-        chunks: list[dict[str, str]] = []
+    def _get_stale_files(self, repo_root: Path) -> set[str]:
+        """
+        Get files that are stale and need re-indexing.
+        
+        Returns:
+            Set of relative file paths that are stale
+        """
+        with self._connect() as connection:
+            # Get indexed files with their timestamps
+            rows = connection.execute(
+                """
+                SELECT DISTINCT file_path, MAX(indexed_at) as indexed_at
+                FROM indexed_chunks
+                WHERE repo_path = ?
+                GROUP BY file_path
+                """,
+                (str(repo_root),),
+            ).fetchall()
+        
+        indexed_files = {row["file_path"]: row["indexed_at"] for row in rows}
+        stale_files: set[str] = set()
+        
+        # Check all files in repository
+        for file_path in repo_root.rglob("*"):
+            if not file_path.is_file() or file_path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+                continue
+                
+            relative_path = file_path.relative_to(repo_root).as_posix()
+            
+            # Check if file is new (not indexed)
+            if relative_path not in indexed_files:
+                stale_files.add(relative_path)
+                continue
+            
+            # Check if file was modified after indexing
+            try:
+                file_mtime = file_path.stat().st_mtime
+                indexed_at = indexed_files[relative_path]
+                
+                if file_mtime > indexed_at:
+                    stale_files.add(relative_path)
+            except Exception:
+                # If we can't check, assume stale
+                stale_files.add(relative_path)
+        
+        # Check for deleted files (indexed but no longer exist)
+        current_files = {
+            f.relative_to(repo_root).as_posix()
+            for f in repo_root.rglob("*")
+            if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS
+        }
+        
+        deleted_files = set(indexed_files.keys()) - current_files
+        if deleted_files:
+            # Remove chunks for deleted files
+            with self._connect() as connection:
+                for file_path in deleted_files:
+                    connection.execute(
+                        "DELETE FROM indexed_chunks WHERE repo_path = ? AND file_path = ?",
+                        (str(repo_root), file_path)
+                    )
+                connection.commit()
+        
+        return stale_files
+
+    def is_repository_indexed(self, repo_path: str | Path) -> bool:
+        """Check if repository has any indexed chunks."""
+        repo_root = Path(repo_path).expanduser().resolve()
+        
+        with self._connect() as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) as count FROM indexed_chunks WHERE repo_path = ?",
+                (str(repo_root),),
+            ).fetchone()["count"]
+        
+        return count > 0
+
+    def get_indexed_file_count(self, repo_path: str | Path) -> int:
+        """Get count of indexed files."""
+        repo_root = Path(repo_path).expanduser().resolve()
+        
+        with self._connect() as connection:
+            count = connection.execute(
+                "SELECT COUNT(DISTINCT file_path) as count FROM indexed_chunks WHERE repo_path = ?",
+                (str(repo_root),),
+            ).fetchone()["count"]
+        
+        return count
+
+    def validate_repository(self, repo_path: str | Path) -> tuple[bool, str]:
+        """
+        Validate repository without indexing.
+        
+        Args:
+            repo_path: Path to repository
+            
+        Returns:
+            Tuple of (is_valid, message)
+        """
+        repo_root = Path(repo_path).expanduser().resolve()
+        result = self.validator.validate(repo_root)
+        
+        if result.valid:
+            return True, f"Repository is valid: {result.framework}, {result.file_count} files, {result.total_size_mb:.2f}MB"
+        else:
+            return False, result.reason
+
+    def _iter_chunks(self, repo_root: Path, chunk_size: int = 50, only_files: set[str] | None = None) -> list[dict[str, Any]]:
+        """
+        Iterate files and split into bounded chunks.
+        
+        Args:
+            repo_root: Repository root path
+            chunk_size: Number of lines per chunk (default: 50)
+            only_files: If provided, only chunk these specific files (relative paths)
+            
+        Returns:
+            List of chunks with metadata
+        """
+        chunks: list[dict[str, Any]] = []
         for file_path in sorted(repo_root.rglob("*")):
             if not file_path.is_file() or file_path.suffix.lower() not in SUPPORTED_EXTENSIONS:
                 continue
             relative_path = file_path.relative_to(repo_root).as_posix()
-            content = file_path.read_text(encoding="utf-8", errors="replace")
-            chunks.append(
-                {
-                    "file_path": relative_path,
-                    "chunk_id": "full",
-                    "content": content,
-                }
-            )
+            
+            # Skip if only_files is provided and this file is not in the set
+            if only_files is not None and relative_path not in only_files:
+                continue
+            
+            try:
+                content = file_path.read_text(encoding="utf-8", errors="replace")
+                lines = content.splitlines(keepends=True)
+                
+                # Split into chunks
+                total_lines = len(lines)
+                for start_idx in range(0, total_lines, chunk_size):
+                    end_idx = min(start_idx + chunk_size, total_lines)
+                    chunk_lines = lines[start_idx:end_idx]
+                    chunk_content = "".join(chunk_lines)
+                    
+                    # Create deterministic chunk_id: "L<start>-<end>"
+                    start_line = start_idx + 1  # 1-indexed
+                    end_line = end_idx
+                    chunk_id = f"L{start_line}-{end_line}"
+                    
+                    chunks.append(
+                        {
+                            "file_path": relative_path,
+                            "chunk_id": chunk_id,
+                            "content": chunk_content,
+                            "start_line": start_line,
+                            "end_line": end_line,
+                        }
+                    )
+            except Exception:
+                # Skip files that can't be read
+                continue
+                
         return chunks
 
     def _rank_task_rows(self, rows: list[sqlite3.Row], query_vector: list[float], limit: int) -> list[dict[str, Any]]:
