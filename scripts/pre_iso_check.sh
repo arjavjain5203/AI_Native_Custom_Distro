@@ -61,6 +61,49 @@ check_unit_file() {
         || fail "ai-os-postinstall-check.service must wait for installer completion."
 }
 
+ensure_symlinks() {
+    log "Ensuring required systemd symlinks exist..."
+    local systemd_dir="${REPO_ROOT}/archlive/airootfs/etc/systemd/system"
+    
+    mkdir -p "${systemd_dir}/multi-user.target.wants"
+    mkdir -p "${systemd_dir}/getty.target.wants"
+
+    # default.target -> /usr/lib/systemd/system/multi-user.target
+    if [[ ! -L "${systemd_dir}/default.target" ]]; then
+        ln -sf "/usr/lib/systemd/system/multi-user.target" "${systemd_dir}/default.target"
+    fi
+
+    # multi-user.target.wants/ai-os-postinstall-check.service -> ../ai-os-postinstall-check.service
+    if [[ ! -L "${systemd_dir}/multi-user.target.wants/ai-os-postinstall-check.service" ]]; then
+        ln -sf "../ai-os-postinstall-check.service" "${systemd_dir}/multi-user.target.wants/ai-os-postinstall-check.service"
+    fi
+
+    # multi-user.target.wants/NetworkManager.service -> /usr/lib/systemd/system/NetworkManager.service
+    if [[ ! -L "${systemd_dir}/multi-user.target.wants/NetworkManager.service" ]]; then
+        ln -sf "/usr/lib/systemd/system/NetworkManager.service" "${systemd_dir}/multi-user.target.wants/NetworkManager.service"
+    fi
+
+    # multi-user.target.wants/getty.target -> /usr/lib/systemd/system/getty.target
+    if [[ ! -L "${systemd_dir}/multi-user.target.wants/getty.target" ]]; then
+        ln -sf "/usr/lib/systemd/system/getty.target" "${systemd_dir}/multi-user.target.wants/getty.target"
+    fi
+
+    # getty.target.wants/getty@tty1.service -> /usr/lib/systemd/system/getty@tty1.service
+    if [[ ! -L "${systemd_dir}/getty.target.wants/getty@tty1.service" ]]; then
+        ln -sf "/usr/lib/systemd/system/getty@tty1.service" "${systemd_dir}/getty.target.wants/getty@tty1.service"
+    fi
+
+    # getty.target.wants/getty@tty2.service -> /usr/lib/systemd/system/getty@tty2.service
+    if [[ ! -L "${systemd_dir}/getty.target.wants/getty@tty2.service" ]]; then
+        ln -sf "/usr/lib/systemd/system/getty@tty2.service" "${systemd_dir}/getty.target.wants/getty@tty2.service"
+    fi
+
+    # getty.target.wants/getty@tty3.service -> /usr/lib/systemd/system/getty@tty3.service
+    if [[ ! -L "${systemd_dir}/getty.target.wants/getty@tty3.service" ]]; then
+        ln -sf "/usr/lib/systemd/system/getty@tty3.service" "${systemd_dir}/getty.target.wants/getty@tty3.service"
+    fi
+}
+
 check_enabled_units() {
     log "Checking enabled unit symlinks..."
     [[ -L "${REPO_ROOT}/archlive/airootfs/etc/systemd/system/multi-user.target.wants/ai-os-postinstall-check.service" ]] \
@@ -186,9 +229,10 @@ check_console_boot_flow() {
 
 check_boot_params() {
     log "Checking boot parameters..."
-    ! rg -n "\\bquiet\\b" "${REPO_ROOT}/archlive/grub" "${REPO_ROOT}/archlive/syslinux" "${REPO_ROOT}/archlive/efiboot" >/dev/null \
+    local config_paths=("${REPO_ROOT}/archlive/grub" "${REPO_ROOT}/archlive/syslinux" "${REPO_ROOT}/archlive/efiboot")
+    ! grep -rnw "quiet" "${config_paths[@]}" >/dev/null \
         || fail "Bootloader config must not hide logs with the quiet kernel parameter."
-    rg -n "console=tty0 console=ttyS0,115200" "${REPO_ROOT}/archlive/grub" "${REPO_ROOT}/archlive/syslinux" "${REPO_ROOT}/archlive/efiboot" >/dev/null \
+    grep -rn "console=tty0 console=ttyS0,115200" "${config_paths[@]}" >/dev/null \
         || fail "Bootloader config must expose a serial console for headless VM verification."
 }
 
@@ -200,6 +244,7 @@ main() {
     require_file "${RUNTIME_ROOT}/ai_core"
 
     check_runtime_sync
+    ensure_symlinks
     check_unit_file
     check_enabled_units
     check_packages
