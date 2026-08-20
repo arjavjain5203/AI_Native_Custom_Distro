@@ -1,136 +1,106 @@
-# Current Project Status
+﻿# Current Project Status
 
-**Assessment date:** 2026-08-10
+**Assessment date:** 2026-08-20
 **Release target:** Version 1, defined by [v1_scope.md](v1_scope.md)
+**Current delivery phase:** **Phase 0 ? reproducible baseline (blocked)**
 
 ## Executive Summary
 
-The project is a substantial V1 prototype with a clean, importable Python
-runtime and a synchronized Arch ISO runtime overlay. Its main architecture is
-implemented: a FastAPI daemon, terminal CLI, model routing and Ollama support,
-Planner/Executor/Coding/Analysis agents, tool registry, approval flow,
-permissions policy, rollback, task history, retrieval, and Arch ISO installer
-assets.
+The repository contains the major V1 architecture: Arch ISO profile and installe
+assets, a FastAPI daemon and terminal CLI, model routing and Ollama integration,
+Planner/Executor/Coding/Analysis agents, tool registration, approvals,
+permissions, rollback, persistence, and repository retrieval.
 
-The project is **not yet release-ready V1**. The remaining work is primarily
-about enforcing the intended security boundaries and proving the required V1
-workflows against real dependencies. Current end-to-end tests exercise the
-daemon path with fake Ollama clients; they do not demonstrate real Ollama,
-GitHub, Arch package management, or a booted ISO.
-
-Estimated maturity:
-
-| Measure | Estimate | Meaning |
-|---|---:|---|
-| V1 implementation present in the repository | ~65% | Major subsystems and packaging assets exist. |
-| V1 release readiness | ~35–45% | Required workflows have not yet passed real acceptance tests. |
-| Overall long-term vision | ~30–40% | V1 intentionally excludes many future product capabilities. |
-
-These are engineering estimates, not test-pass percentages.
+V1 is not release-ready. The delivery plan requires a reproducible baseline
+before Phase 1 safety work is accepted. The current checkout compiles afte
+completing the local workspace-containment helper, but it does not currently
+have a runnable project test environment and the pre-ISO validation gate fails.
+No real Ollama, GitHub, pacman, ISO-build, or VM acceptance evidence exists fo
+this checkout.
 
 ## Status Against the V1 Scope
 
-| V1 area | Status | Evidence | Release gap |
+| V1 area | Status | Current evidence | Remaining gate |
 |---|---|---|---|
-| Arch Linux `archiso` image and i3 desktop | Mostly implemented | `archlive/` profile, packages, boot configuration, installer and service assets | Build and boot a fresh image in a VM and retain the result. |
-| AI daemon as a systemd service | Implemented, unverified in ISO | FastAPI app and `archlive/.../ai-os.service` | Verify boot ordering, daemon health, restart behavior, and persistence in the installed image. |
-| Terminal-first interface and local API | Implemented | `ai_core/cli/`, `ai_core/daemon/app.py`, API and CLI tests | Run against the real daemon and installed runtime. |
-| Ollama local execution | Implemented, unverified | Ollama client, model manager, downloads, installer model flow | Prove installation, readiness, role routing, failures, and recovery with a real local Ollama service. |
-| Planner, Executor, Coding, Analysis agents | Implemented | `ai_core/agents/` and execution engine | Prove model-backed planning, diagnostics, and coding reliability on supported work. |
-| Filesystem, Git, GitHub, pacman tools | Implemented | registry and tool modules | Exercise safe real operations; GitHub requires disposable credentials and repositories. |
-| Small/medium Python/FastAPI retrieval and bounded edits | Partially implemented | `VectorStore` and `CodingAgent` | Repository files are indexed as full-file chunks; add bounded deterministic chunking and prove a real FastAPI change. |
-| SQLite metadata/history and vector retrieval | Mostly implemented | SQLite stores and optional FAISS search path | Align dependencies/configuration with the FAISS V1 commitment and verify index lifecycle. |
-| Hardware recommendation, overrides, post-install downloads | Implemented, unverified | model profiles, CLI setup, installer | Exercise user selection and download flow in a VM. |
+| Arch `archiso` image and i3 desktop | Implemented assets, unverified runtime | `archlive/` profile, packages, boot, installer, and systemd assets exist | Correct pre-ISO systemd asset failure; build and boot a fresh ISO in a VM. |
+| Daemon, terminal UI, and local API | Implemented, unverified in target runtime | CLI, FastAPI app, and test modules exist | Restore test environment; run against real daemon and installed ISO runtime. |
+| Ollama local execution and model lifecycle | Implemented, unverified | Client, manager, downloads, profiles, and installer flow exist | Real local Ollama setup, download, routing, failure, and restart acceptance. |
+| Planner, Executor, Coding, and Analysis agents | Implemented, partially safety-hardened | Agent modules and execution engine exist; workspace path helper is wired into tool paths and coding target handling | Test containment; route coding writes through policy/approval; prove model-backed workflows. |
+| Filesystem, Git, GitHub, and pacman tools | Implemented, partially safety-hardened | Local tool registry and tool modules exist | Containment tests, approval/policy coverage, and real controlled operations. |
+| Python/FastAPI retrieval and bounded edits | Partial | SQLite vector store and CodingAgent exist | Bounded chunking, repository limits, freshness behavior, and fixture acceptance. |
+| SQLite history and vector retrieval | Partial | SQLite stores exist; FAISS import is optional | Decide and declare the V1 retrieval dependency contract. |
+| Hardware recommendations and post-install downloads | Implemented, unverified | Profiles, setup CLI, and installer assets exist | Exercise in a target Arch VM. |
 
-## What Is Verified in This Assessment
+## Verified in This Assessment
 
-- `python -m compileall -q ai_core` completed successfully.
-- A workspace-local `.venv` contains the declared Python and test dependencies;
-  `pip check` reports no broken requirements.
-- The full Python test suite passes: **196 passed** on Python 3.13.14 and
-  pytest 8.4.2. The focused local E2E and permission group also passes:
-  **36 passed**.
-- The source runtime and the ISO-overlay runtime have matching tracked Python
-  source files; only local generated `__pycache__` files differ.
-- `PermissionManager` loads `permissions.json` and is passed to the normal
-  executor step runner. Its deny policy correctly resolves for
-  `pacman_install`.
-- The repository contains 27 Python test modules, including local daemon-path
-  tests that cover task creation, persistence, approval, mutation verification,
-  and rollback using fake Ollama clients.
+- `python3 --version` reports Python 3.14.4 in the available WSL environment.
+- `python3 -m compileall -q ai_core` passes after completing the previously
+  incomplete `ai_core/core/workspace.py` helper.
+- `git diff --check` passes for the current source changes.
+- Source runtime synchronization completed through `scripts/sync_runtime.sh`.
+- `scripts/pre_iso_check.sh` reaches systemd validation and fails because
+  `ai-os-postinstall-check.service` is not enabled in
+  `multi-user.target.wants`.
+- Workspace resolution now rejects absolute paths, traversal outside the task
+  workspace, and resolved symlink escapes; the helper is used by local tool
+  path resolution, mutation verification, and coding target handling.
 
-## What Could Not Be Verified Here
+## Historical Evidence, Not Current Verification
 
-- Bash is unavailable, so the Arch pre-ISO and VM shell scripts cannot run in
-  this environment.
-- No live Ollama, GitHub, Arch Linux/pacman, ISO build, or VM boot test was run.
+The prior 2026-08-10 status report recorded Python 3.13.14, a local virtual
+environment, `pip check`, and 196 passing tests. Those results are retained as
+historical evidence only: this checkout currently has no usable `.venv`, and
+pytest cannot be run from the available system Python.
 
-The presence of test files and validation scripts is evidence of intended
-coverage, not evidence that they currently pass.
+## Phase 0 Blockers
 
-## Release-Blocking Findings
+1. **No reproducible Python test environment.** The available Python 3.14.4
+   installation has no `ensurepip`; neither `python3.14-venv` nor generic
+   `python3-venv` is available from the configured WSL package sources.
+2. **Pre-ISO validation fails.** The post-install service enablement symlink is
+   missing from the profile's `multi-user.target.wants` directory.
+3. **No current full-test evidence.** Unit, integration, local E2E, and
+   permission tests remain unverified until a supported environment with the
+   declared dependencies is available.
+4. **No Arch/VM acceptance lane.** ISO build, boot, installation, persistence,
+   real Ollama, GitHub, and pacman workflows are unverified.
 
-### P0 — enforce before V1 acceptance
+## Phase 1 Safety Status
 
-1. **Workspace containment is not enforced for executor filesystem paths.**
-   `ai_core/tools/register_tools.py` resolves an absolute path as supplied and
-   resolves relative `..` paths without checking that the result stays below the
-   task working directory. A model-generated executor step must not be able to
-   write outside its approved workspace.
+Workspace containment has been started in the current checkout, but Phase 1 is
+not complete and must not be accepted until Phase 0 passes. Remaining Phase 1
+work includes CodingAgent permission/approval integration, diff-bound coding
+approval, shell timeout and command policy enforcement, rollback-limit
+documentation, and the required security tests.
 
-2. **Coding edits do not use the same permission-policy path as executor
-   steps.** `CodingAgent` dispatches filesystem tools through its own registry
-   call. It must enforce the policy and approval decision before applying a
-   model-generated edit, rather than relying solely on planner metadata.
+## Later-Phase Gaps
 
-3. **V1 has no reproducible acceptance environment.** The test dependencies,
-   shell validation tooling, and an Arch VM/CI lane must be available before a
-   V1 claim can be made. The Python baseline now exists locally; the remaining
-   gap is an Arch/Linux runner for the pre-ISO and VM gates.
+- Phase 2: full-file retrieval chunks, no supported-repository limits o
+  freshness/invalidation policy, and unresolved FAISS versus declared ChromaDB
+  dependency mismatch.
+- Phase 3: no real Ollama lifecycle or daemon task acceptance evidence.
+- Phase 4: no retained acceptance evidence for the GitHub, bounded code-edit,
+  or Arch development-environment workflows.
+- Phase 5: no successful ISO build, boot, installation, or reboot evidence.
+- Phase 6: release readiness cannot begin before the earlier gates pass.
 
-### P1 — required to prove V1 workflows
+## Next Work in Delivery Orde
 
-1. Add bounded chunking, supported-repository detection, and re-index/invalidate
-   behavior to codebase retrieval. Full-file chunks are not a reliable medium
-   repository strategy.
-2. Decide and document the vector-store contract: V1 specifies FAISS, but it is
-   only optional at runtime and not declared in `requirements.txt`; ChromaDB is
-   declared but not used by this implementation.
-3. Add real Ollama acceptance tests covering model downloads, role assignment,
-   unavailable-model behavior, and successful model-backed planning/coding.
-4. Prove the required GitHub workflow with a disposable repository/account or
-   organization, secret redaction, and clear limits on irreversible remote
-   effects.
-5. Build, boot, install, and validate the ISO in a VM. Capture serial logs,
-   daemon/API/CLI checks, and post-install model state.
-
-### P2 — important hardening, not a reason to expand scope
-
-- Add a timeout and a policy for shell tool execution; `config.yaml` declares a
-  timeout but the shell tool does not apply it.
-- Clarify rollback boundaries. File rollback exists, but remote GitHub state,
-  arbitrary shell effects, and many system changes cannot be safely undone.
-- Keep plugins, Docker, MCP integrations, voice, dashboard, large-repository
-  support, and broad language support outside the V1 critical path.
+1. Provision a supported Arch/Linux runner or a Python installation with
+   `venv`/`ensurepip`, install `requirements.txt` and
+   `requirements-dev.txt`, run `pip check`, compilation, and the full pytest
+   suite.
+2. Repair the missing post-install service enablement symlink, resynchronize
+   the overlay, and rerun `scripts/pre_iso_check.sh` to completion.
+3. Retain the Phase 0 commands and outputs. Only then mark Phase 0 complete.
+4. Continue Phase 1 with coding approval enforcement, shell timeout/policy,
+   rollback limits, and full containment security coverage.
 
 ## V1 Definition of Done
 
-V1 is ready only when the following evidence exists from a clean, reproducible
-environment:
-
-1. All supported automated tests pass, including security-boundary and
-   acceptance tests.
-2. A real local Ollama installation completes setup and executes a planned task
-   through the daemon and CLI.
-3. A small supported Python/FastAPI repository is indexed, receives a bounded
-   approved modification, passes validation, and can be rolled back.
-4. A project is created locally, committed, created on GitHub, and pushed using
-   approval-controlled steps and disposable credentials.
-5. A developer environment setup task performs an approved `pacman` operation
-   and verifies the result in an Arch VM.
-6. The synchronized ISO builds and boots in a VM; first boot, daemon health,
-   model setup, terminal flow, and persistence checks pass.
-7. The roadmap and release documentation are updated with links to the retained
-   acceptance artifacts.
-
-The detailed execution sequence is in [v1_delivery_plan.md](v1_delivery_plan.md).
+V1 requires clean-environment evidence for all automated security and workflow
+tests, real Ollama setup and task execution, an approved and rollback-capable
+bounded FastAPI edit, an approval-controlled GitHub workflow, an approved
+pacman workflow in an Arch VM, and a synchronized ISO that builds, boots,
+installs, and persists correctly after reboot. The execution sequence remains
+[v1_delivery_plan.md](v1_delivery_plan.md).

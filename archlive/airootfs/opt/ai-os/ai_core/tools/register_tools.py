@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
+from ai_core.core.workspace import resolve_workspace_path
 from ai_core.mcp import MCPClient
 
 from .filesystem import create_file, create_folder, list_files, read_file, update_file, write_file
@@ -417,16 +417,13 @@ def _handle_run_shell_command(args: dict[str, Any], context: ToolExecutionContex
 
 
 def _resolve_path(path: str, context: ToolExecutionContext) -> str:
-    raw_path = Path(path).expanduser()
-    if raw_path.is_absolute():
-        return str(raw_path.resolve())
-    return str((Path(context.cwd).expanduser().resolve() / raw_path).resolve())
+    return str(resolve_workspace_path(context.cwd, path))
 
 
 def _resolve_optional_path(path: Any, context: ToolExecutionContext) -> str:
     if isinstance(path, str) and path.strip():
         return _resolve_path(path, context)
-    return str(Path(context.cwd).expanduser().resolve())
+    return str(resolve_workspace_path(context.cwd, "."))
 
 
 def _resolve_optional_repo_path(path: Any, context: ToolExecutionContext) -> str:
