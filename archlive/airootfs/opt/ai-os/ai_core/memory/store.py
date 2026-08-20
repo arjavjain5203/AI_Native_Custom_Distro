@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 from typing import Any
+from uuid import uuid4
 
 from ai_core.core.config import DEFAULT_MEMORY_DB
 from ai_core.core.types import PlanStep, TaskResult
@@ -19,11 +20,19 @@ class TaskHistoryStore:
     """Persist task history, execution logs, scratchpad entries, and snapshots."""
 
     def __init__(self, db_path: str | Path = DEFAULT_MEMORY_DB) -> None:
-        self.db_path = Path(db_path).expanduser().resolve()
+        self._memory_uri: str | None = None
+        self._memory_connection: sqlite3.Connection | None = None
+        if str(db_path) == ":memory:":
+            self.db_path = Path(":memory:")
+            self._memory_uri = f"file:ai_os_task_history_{uuid4().hex}?mode=memory&cache=shared"
+            self._memory_connection = sqlite3.connect(self._memory_uri, uri=True)
+        else:
+            self.db_path = Path(db_path).expanduser().resolve()
 
     def initialize(self) -> None:
         """Create the memory schema if it does not exist."""
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if self._memory_uri is None:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             connection.execute(
                 """
@@ -321,6 +330,10 @@ class TaskHistoryStore:
         return [self._rollback_row_to_dict(row) for row in rows]
 
     def _connect(self) -> sqlite3.Connection:
+        if self._memory_uri is not None:
+            connection = sqlite3.connect(self._memory_uri, uri=True)
+            connection.row_factory = sqlite3.Row
+            return connection
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
         return connection

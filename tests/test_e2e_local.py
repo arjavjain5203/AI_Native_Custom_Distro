@@ -54,9 +54,19 @@ class FakeOllamaClient:
                 if candidate in prompt:
                     path = candidate
                     break
-            return f'[{"description":"Create folder","role":"executor","tool_name":"create_folder","args":{"path":"{path}"}}]'
+            return json.dumps(
+                [
+                    {
+                        "description": "Create folder",
+                        "role": "executor",
+                        "tool_name": "create_folder",
+                        "args": {"path": path},
+                    }
+                ]
+            )
         if "task_type" in prompt and "Return valid JSON only" in prompt:
-            if "conversation" in prompt.lower() or "how are you" in prompt.lower():
+            user_input = prompt.rsplit("User input:", maxsplit=1)[-1].lower()
+            if "conversation" in user_input or "how are you" in user_input:
                 return '{"mode":"conversation","task_type":"planning","agent":"planning","confidence":0.95}'
             return '{"mode":"execution","task_type":"system","agent":"planning","confidence":0.95}'
         return "[]"
