@@ -208,3 +208,28 @@ def test_build_tool_registry_optionally_registers_mcp_tools() -> None:
     )
     assert result.success is True
     assert result.output == {"tool_name": "github.create_repo", "args": {"name": "demo"}}
+
+def test_registered_filesystem_tool_rejects_workspace_escape(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ai_core.tools.register_tools.create_folder", lambda path: path)
+
+    result = build_tool_registry().execute(
+        "create_folder",
+        {"path": "../outside"},
+        ToolExecutionContext(cwd=str(tmp_path)),
+    )
+
+    assert result.success is False
+    assert "escapes task workspace" in (result.error or "")
+
+
+def test_registered_shell_tool_rejects_absolute_working_directory(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("ai_core.tools.register_tools.run_shell_command", lambda command, cwd=None: "ok")
+
+    result = build_tool_registry().execute(
+        "run_shell_command",
+        {"command": ["pwd"], "cwd": "/tmp"},
+        ToolExecutionContext(cwd=str(tmp_path)),
+    )
+
+    assert result.success is False
+    assert "absolute paths are not permitted" in (result.error or "")

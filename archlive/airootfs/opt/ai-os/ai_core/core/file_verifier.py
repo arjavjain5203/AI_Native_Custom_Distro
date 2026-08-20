@@ -5,6 +5,8 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
+from ai_core.core.workspace import require_workspace_path, resolve_workspace_path
+
 
 
 MUTATING_FILE_TOOLS = {
@@ -26,14 +28,10 @@ def resolve_tool_targets(tool_name: str, args: dict[str, Any], cwd: str, output:
     repo_root = Path(cwd).expanduser().resolve()
     candidates: list[Path] = []
 
-    def add_path(value: str | None) -> None:
+    def add_path(value: str | None, *, raw: bool = True) -> None:
         if not value:
             return
-        candidate = Path(value).expanduser()
-        if not candidate.is_absolute():
-            candidate = (repo_root / candidate).resolve()
-        else:
-            candidate = candidate.resolve()
+        candidate = resolve_workspace_path(repo_root, value) if raw else require_workspace_path(repo_root, value)
         candidates.append(candidate)
 
     if tool_name in {"create_file", "write_file", "update_file", "create_folder"}:
@@ -50,11 +48,11 @@ def resolve_tool_targets(tool_name: str, args: dict[str, Any], cwd: str, output:
                 add_path(repo_url.rstrip("/").split("/")[-1].removesuffix(".git"))
 
     if isinstance(output, str):
-        add_path(output)
+        add_path(output, raw=False)
     elif isinstance(output, list):
         for item in output:
             if isinstance(item, str):
-                add_path(item)
+                add_path(item, raw=False)
 
     unique_paths: list[Path] = []
     seen: set[str] = set()

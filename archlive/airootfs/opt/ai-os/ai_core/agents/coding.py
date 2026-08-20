@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from ai_core.core.file_verifier import resolve_tool_targets, snapshot_paths, verify_path_mutations
+from ai_core.core.workspace import resolve_workspace_path
 from ai_core.memory.vector_store import VectorStore
 from ai_core.models.manager import ModelManager
 from ai_core.tools import ToolExecutionContext, ToolExecutionError, ToolRegistry, build_tool_registry, list_files, run_shell_command
@@ -116,9 +117,7 @@ class CodingAgent:
                 old_content = ""
                 relative_path = self._action_display_path(action)
                 if relative_path:
-                    target_path = (repo_root / relative_path).resolve()
-                    if not str(target_path).startswith(str(repo_root)):
-                        raise ValueError(f"refusing to edit outside repository: {target_path}")
+                    target_path = resolve_workspace_path(repo_root, relative_path)
                     if target_path.exists() and target_path.is_file():
                         old_content = target_path.read_text(encoding="utf-8", errors="replace")
 
@@ -145,7 +144,7 @@ class CodingAgent:
                         changed_files.append(modified_path)
 
                 if relative_path:
-                    target_path = (repo_root / relative_path).resolve()
+                    target_path = resolve_workspace_path(repo_root, relative_path)
                     if target_path.exists() and target_path.is_file():
                         new_content = target_path.read_text(encoding="utf-8", errors="replace")
                         diff = "\n".join(
