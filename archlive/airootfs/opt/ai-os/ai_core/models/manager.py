@@ -47,7 +47,7 @@ ROLE_BY_TASK_TYPE = {
     "system": "planning",
     "analysis": "analysis",
 }
-ORCHESTRATOR_KEEP_ALIVE = "-1"
+ORCHESTRATOR_KEEP_ALIVE = 0  # Keep loaded indefinitely (0 means forever in Ollama)
 ROLE_LOAD_KEEP_ALIVE = "30s"
 ROLE_EXECUTION_KEEP_ALIVE = 0
 
